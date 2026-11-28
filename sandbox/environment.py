@@ -49,6 +49,7 @@ from sandbox.checks import (
     check_sandbox_limits,
     compose_substitutions,
     container_checks,
+    core_ulimit_disabled,
     docker_controls,
     inspect_docker,
     network_checks,
@@ -331,6 +332,9 @@ class AriadneDockerEnvironment(DockerEnvironment):
                 or not service.get("read_only")
                 or service.get("cap_drop") != ["ALL"]
                 or service.get("security_opt") != ["no-new-privileges:true"]
+                # Core dumps stay disabled at the container level too; the
+                # shell wrapper sets the same limit for exec sessions.
+                or not core_ulimit_disabled(service.get("ulimits"))
             ):
                 raise ValueError("Unsafe native container definition")
             if self._service_task:

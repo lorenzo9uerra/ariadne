@@ -4,6 +4,12 @@
 # interpolated and no command line in the container contains it: a
 # `pkill -f` in the command can match only the processes it starts.
 set -u
+# Core dumps are disabled here, not only in the container definition: an exec
+# session does not inherit the Compose ulimit, and a crashing local program
+# must not be able to fill the workspace with core files. Setting the limit
+# without -S/-H sets both the soft and the hard limit, so no command can
+# re-enable it.
+ulimit -c 0
 limit="$1"
 directory=$(mktemp -d /tmp/output.XXXXXXXX)
 trap 'rm -rf "$directory"' EXIT

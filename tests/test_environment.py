@@ -190,10 +190,30 @@ def isolated_container() -> dict:
             "MemorySwap": 1024,
             "NanoCpus": 1_000_000_000,
             "PidsLimit": 128,
+            "Ulimits": [
+                {"Name": "core", "Soft": 0, "Hard": 0},
+                {"Name": "nofile", "Soft": 1024, "Hard": 1024},
+            ],
         },
         "Mounts": [],
         "NetworkSettings": {"Ports": {}},
     }
+
+
+@pytest.mark.parametrize(
+    "ulimits,expected",
+    [
+        ({"core": 0}, True),
+        ({"core": {"soft": 0, "hard": 0}}, True),
+        ({"core": 1024}, False),
+        ({"core": {"soft": 0, "hard": 1024}}, False),
+        ({"nofile": {"soft": 1024, "hard": 1024}}, False),
+        ({}, False),
+        (None, False),
+    ],
+)
+def test_a_compose_core_ulimit_must_disable_core_dumps(ulimits, expected):
+    assert checks.core_ulimit_disabled(ulimits) is expected
 
 
 @pytest.mark.parametrize(
@@ -215,6 +235,13 @@ def isolated_container() -> dict:
             lambda d: d["Config"]["Env"].append("COPIED=synthetic-host-secret-value"),
             "no_host_secrets",
         ),
+        (
+            lambda d: d["HostConfig"].update(
+                Ulimits=[{"Name": "core", "Soft": 1024**3, "Hard": 1024**3}]
+            ),
+            "core_dumps_disabled",
+        ),
+        (lambda d: d["HostConfig"].update(Ulimits=None), "core_dumps_disabled"),
     ],
 )
 def test_container_checks_catch_weakened_settings(monkeypatch, change, failed):

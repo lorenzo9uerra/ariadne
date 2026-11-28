@@ -103,6 +103,7 @@ class Controls:
     memory_and_swap_bytes: int
     cpu_nanos: int  # Billionths of a CPU.
     pids_limit: int | None
+    ulimits: dict[str, tuple[int, int]]  # Name -> (soft, hard) limit.
 
 
 EPHEMERAL_MOUNTS = {"/workspace", "/tmp"}
@@ -244,7 +245,21 @@ def docker_controls(details: dict) -> Controls:
         memory_and_swap_bytes=host["MemorySwap"],
         cpu_nanos=host["NanoCpus"],
         pids_limit=host["PidsLimit"],
+        ulimits={
+            item["Name"]: (item["Soft"], item["Hard"])
+            for item in host.get("Ulimits") or []
+        },
     )
+
+
+def core_ulimit_disabled(ulimits: object) -> bool:
+    """Whether a compose service's ulimits disable core dumps (soft and hard 0)."""
+    if not isinstance(ulimits, dict) or "core" not in ulimits:
+        return False
+    core = ulimits["core"]
+    if isinstance(core, dict):
+        return core.get("soft") == 0 and core.get("hard") == 0
+    return core == 0
 
 
 def container_checks(
@@ -290,6 +305,10 @@ def container_checks(
         "cpu_bounded": controls.cpu_nanos > 0,
         "processes_bounded": controls.pids_limit is not None
         and controls.pids_limit > 0,
+        # The container definition's core ulimit, which covers the container's
+        # own process. Exec sessions get their core limit from the shell
+        # wrapper the agent's commands run through (sandbox/container/capture.sh).
+        "core_dumps_disabled": controls.ulimits.get("core") == (0, 0),
     }
     if expected_limits is not None:
         checks.update(
