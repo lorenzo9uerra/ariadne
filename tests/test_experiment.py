@@ -2046,3 +2046,6 @@ def test_the_outage_streak_continues_across_jobs():
     assert experiment.inference_streak(events) == 1
     events += [{"event": "job_started"}, *finished("d", True)]
     assert experiment.inference_streak(events) == 2
+    # The owner's later decision on an attempt replaces the automatic one.
+    events.append({"event": "review", "attempt": "c", "reviewer": "human"})
+    assert experiment.inference_streak(events) == 1

@@ -67,13 +67,15 @@ INFERENCE_REVIEWER = "experiment"
 def inference_streak(events: list[dict]) -> int:
     """How many of the latest finished attempts, across jobs, the inference API
     ended."""
-    recorded = {
-        event["attempt"]
-        for event in events
-        if event["event"] == "review" and event["reviewer"] == INFERENCE_REVIEWER
+    # An attempt's latest review counts, so a later decision by the owner wins.
+    latest = {event["attempt"]: event for event in events if event["event"] == "review"}
+    blamed = {
+        attempt
+        for attempt, review in latest.items()
+        if review["reviewer"] == INFERENCE_REVIEWER
     }
     finished = [event["attempt"] for event in events if event["event"] == "result"]
-    return len(list(takewhile(recorded.__contains__, reversed(finished))))
+    return len(list(takewhile(blamed.__contains__, reversed(finished))))
 
 
 # How the run's line for each attempt names an ordinary ending.
