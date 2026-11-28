@@ -391,6 +391,27 @@ class OpenRouterModel:
                 "Model API request failed"
             )
         data = response.json()
+        if (
+            isinstance(data, dict)
+            and isinstance(data.get("error"), dict)
+            and not data.get("choices")
+        ):
+            # OpenRouter can report a provider failure inside a successful
+            # HTTP response, such as an upstream timeout (504) after the
+            # connection opened; it is a failed request, not a bill.
+            entry.update(status="body_error", api_error=api_error(data, self.api_key))
+            generation_id = data.get("id")
+            if isinstance(generation_id, str) and re.fullmatch(
+                r"gen-[\w-]{1,240}", generation_id
+            ):
+                entry["generation_id"] = generation_id
+            self.audit.publish(entry)
+            await self.reconcile_error(client, entry, clock)
+            code = str(data["error"].get("code"))
+            retryable = code.isdigit() and (code in ("408", "429") or int(code) >= 500)
+            raise (RetryableAPIError if retryable else ModelAPIError)(
+                "Model API request failed"
+            )
         entry.update(status="received", response=data)
         route = self.config["agent_route"]
         charge, generation_id = billed_response(
