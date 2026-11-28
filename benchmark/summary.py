@@ -80,6 +80,12 @@ def retry_interruption(row):
     )
 
 
+def inference_failure(row) -> bool:
+    """Whether the inference API ended the attempt: its retries ran out, or the
+    attempt's time did while a request waited to be retried."""
+    return row.get("stop_reason") == "model_api_error" or retry_interruption(row)
+
+
 def ended_in_retry(entries) -> bool:
     """Whether the last model request in an audit log was waiting to be retried."""
     requests = {}
