@@ -7,6 +7,7 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
+from benchmark import web_filter
 from benchmark.budgets import (
     AttemptClock,
     BudgetExceeded,
@@ -79,11 +80,13 @@ def test_the_classifier_allowance_covers_every_web_call_at_its_worst(
     apply_limits(config, {"budgets": overrides})
     counters = Counters(config["budgets"])
     request = max_input + max_output
-    # Two decisions per web call, each at its full size with one retry.
+    # Two decisions per web call, each making FILTER_RETRIES + 1 classifier
+    # requests at full size.
+    attempts = web_filter.FILTER_RETRIES + 1
     for _ in range(2 * web_calls):
-        assert counters.reserve_filter() >= 2 * request
-        counters.charge_filter(request)
-        counters.charge_filter(request)
+        assert counters.reserve_filter() >= attempts * request
+        for _ in range(attempts):
+            counters.charge_filter(request)
     with pytest.raises(BudgetExceeded, match="filter_calls"):
         counters.reserve_filter()
 

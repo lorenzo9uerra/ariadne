@@ -107,11 +107,16 @@ def apply_limits(config: dict, overrides: dict) -> None:
         "filter_max_input_tokens",
         "filter_max_output_tokens",
     }:
+        # Imported here because web_filter imports this module, so a top-level
+        # import would be circular.
+        from benchmark.web_filter import FILTER_RETRIES
+
         values = config["budgets"]
-        # Two stages per web call; each decision allows one retry.
+        # Two stages per web call; each decision makes at most FILTER_RETRIES + 1
+        # classifier requests, each at its full token size.
         values["filter_tokens"] = (
             values["filter_calls"]
-            * 2
+            * (FILTER_RETRIES + 1)
             * (values["filter_max_input_tokens"] + values["filter_max_output_tokens"])
         )
 
