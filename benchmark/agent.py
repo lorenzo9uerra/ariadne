@@ -483,12 +483,13 @@ class AgentAttempt:
         room = (self.compact_at + self.model.prices.prompt_limit) // 2
         dropped = 0
         while self.model.context_tokens(head + history + [prompt], self.schemas) > room:
+            if not history:
+                raise ContextLimit("The summary request exceeds the context window")
             # Every turn starts with its budget note, a user message.
             start = next(
-                (i for i, m in enumerate(history) if i and m["role"] == "user"), None
+                (i for i, m in enumerate(history) if i and m["role"] == "user"),
+                len(history),
             )
-            if start is None:
-                raise ContextLimit("The summary request exceeds the context window")
             del history[:start]
             dropped += start
         reply = await self.model.generate(
