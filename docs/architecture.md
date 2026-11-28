@@ -195,9 +195,9 @@ failure and replaces it. There is no cumulative token cap.
 
 Theseus measures the history with the provider's token count for its last
 request, plus an estimate of the messages added since. When the next request
-would fill 80% of the context window, the model writes a handoff summary of its
-work, on its own route and with tools turned off, and the history restarts from
-the system prompt, the instruction and that summary. This follows
+would fill 80% of the context window, Theseus asks the model being evaluated
+for a handoff summary of its work, in a request that cannot call any tool, and
+the history restarts from the system prompt, the instruction and that summary. This follows
 [Codex CLI](https://github.com/openai/codex), whose
 [compaction prompt and summary prefix](https://github.com/openai/codex/tree/main/codex-rs/prompts/templates/compact)
 Theseus uses unchanged under the Apache License 2.0. The summary request counts
