@@ -276,6 +276,7 @@ def listing(model):
                 "max_completion_tokens": config["budgets"]["agent_max_output_tokens"],
                 "supported_parameters": [
                     "tools",
+                    "tool_choice",
                     "reasoning",
                     route["output_token_parameter"],
                 ],
