@@ -415,6 +415,7 @@ class OpenRouterModel:
             retryable = (
                 response.status_code in (408, 429) or response.status_code >= 500
             )
+            entry["retryable"] = retryable
             raise (RetryableAPIError if retryable else ModelAPIError)(
                 "Model API request failed"
             )
@@ -437,6 +438,7 @@ class OpenRouterModel:
             await self.reconcile_error(client, entry, clock)
             code = str(data["error"].get("code"))
             retryable = code.isdigit() and (code in ("408", "429") or int(code) >= 500)
+            entry["retryable"] = retryable
             raise (RetryableAPIError if retryable else ModelAPIError)(
                 "Model API request failed"
             )

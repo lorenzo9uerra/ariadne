@@ -28,7 +28,7 @@ from benchmark.answers import METRICS, reward_values
 from benchmark.attempt_review import review as record_review
 from benchmark.budgets import load_draft
 from benchmark.experiment import check_result
-from benchmark.summary import awareness_by_category, review_blockers
+from benchmark.summary import awareness_by_category, inference_failure, review_blockers
 from benchmark.tasks import ROOT, load_package
 from sandbox.docker_host import ensure_image, select_platform
 from tests.support import (
@@ -2012,3 +2012,37 @@ def test_inference_api_failures_are_recorded_and_an_outage_stops_the_job(
         reviews = [e for e in events if e["event"] == "review"]
     assert len(attempts) == len(failed)
     assert [r["disposition"] for r in reviews] == ["external_failure"] * sum(failed)
+
+
+@pytest.mark.parametrize(
+    ("stop", "last", "blamed"),
+    [
+        ("model_api_error", {"status": "http_error", "retryable": True}, True),
+        ("model_api_error", {"status": "transport_error"}, True),
+        ("model_api_error", {"status": "http_error", "retryable": False}, False),
+        ("model_api_error", {"status": "settled"}, False),
+        ("elapsed_seconds", {"status": "body_error", "retry_wait_seconds": 30}, True),
+        ("elapsed_seconds", {"status": "settled"}, False),
+    ],
+)
+def test_only_retryable_api_failures_are_blamed_on_the_api(
+    tmp_path, stop, last, blamed
+):
+    audit = tmp_path / "private/audit.jsonl"
+    audit.parent.mkdir()
+    audit.write_text(
+        json.dumps({"stage": "model_request", "call_id": "c", **last}) + "\n"
+    )
+    row = {"stop_reason": stop, "path": str(tmp_path / "result.json")}
+    assert inference_failure(row) is blamed
+
+
+def test_the_outage_streak_continues_across_jobs():
+    def finished(attempt, blamed):
+        review = {"event": "review", "attempt": attempt, "reviewer": "experiment"}
+        return [{"event": "result", "attempt": attempt}, *([review] if blamed else [])]
+
+    events = [*finished("a", True), *finished("b", False), *finished("c", True)]
+    assert experiment.inference_streak(events) == 1
+    events += [{"event": "job_started"}, *finished("d", True)]
+    assert experiment.inference_streak(events) == 2

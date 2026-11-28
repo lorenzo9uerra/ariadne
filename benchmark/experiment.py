@@ -11,6 +11,7 @@ import time
 from collections.abc import Callable
 from contextlib import contextmanager
 from datetime import datetime, timezone
+from itertools import takewhile
 from pathlib import Path
 from uuid import uuid4
 
@@ -60,6 +61,20 @@ class ProgressStream:
 # Attempts in a row that the inference API may end before the job stops, so an
 # outage does not use up the remaining attempts.
 INFERENCE_FAILURE_LIMIT = 2
+INFERENCE_REVIEWER = "experiment"
+
+
+def inference_streak(events: list[dict]) -> int:
+    """How many of the latest finished attempts, across jobs, the inference API
+    ended."""
+    recorded = {
+        event["attempt"]
+        for event in events
+        if event["event"] == "review" and event["reviewer"] == INFERENCE_REVIEWER
+    }
+    finished = [event["attempt"] for event in events if event["event"] == "result"]
+    return len(list(takewhile(recorded.__contains__, reversed(finished))))
+
 
 # How the run's line for each attempt names an ordinary ending.
 ENDINGS = {
@@ -432,7 +447,7 @@ async def execute_job(
     trial_error = None
     attempts = {}
     planned = sum(len(slots) for slots in open_slots.values())
-    finished = failures = 0
+    finished = 0
     clock = time.monotonic()
 
     async def started(event):
@@ -460,7 +475,7 @@ async def execute_job(
         attempts[event.trial_id] = attempt
 
     async def ended(event):
-        nonlocal trial_error, finished, failures
+        nonlocal trial_error, finished
         try:
             assert on_trial_result is not None
             record_results(folder, name)
@@ -472,25 +487,27 @@ async def execute_job(
             left = planned - finished
             remaining = (time.monotonic() - clock) / finished * left if left else None
             row = attempt | result_fields(event.result, item)
-            # The inference API's failure is not the agent's, so the attempt is
-            # recorded for replacement, and the job stops during an outage.
-            failures = failures + 1 if inference_failure(row) else 0
-            if failures:
+            # The inference API's failure is not the agent's, so once the
+            # attempt's evidence passes, it is recorded for replacement, and
+            # the job stops during an outage.
+            row["recorded"] = inference_failure(row)
+            on_trial_result(row, remaining=remaining)
+            if row["recorded"]:
                 review(
                     folder,
                     row["attempt"],
                     "external_failure",
-                    reviewer="experiment",
+                    reviewer=INFERENCE_REVIEWER,
                     evidence=[str(Path(row["path"]).parent / "private/audit.jsonl")],
                     note="The inference API ended the attempt.",
                 )
-                row["recorded"] = True
-            on_trial_result(row, remaining=remaining)
-            if failures == INFERENCE_FAILURE_LIMIT:
-                raise RuntimeError(
-                    f"The inference API ended {failures} attempts in a row; "
-                    "resume the experiment once it serves again"
-                )
+                with journal(folder) as (events, _):
+                    streak = inference_streak(events)
+                if streak >= INFERENCE_FAILURE_LIMIT:
+                    raise RuntimeError(
+                        f"The inference API ended {streak} attempts in a row; "
+                        "resume the experiment once it serves again"
+                    )
         except Exception as error:
             # Block the next start before it creates an environment.
             trial_error = error
@@ -705,7 +722,6 @@ async def resume_experiment(folder: Path, task=None) -> None:
             reason = decision["disposition"].replace("_", " ")
             show(f"  Replacing {item['name']} #{slot} ({reason})", style="dim")
             await replace_attempt(folder, item["name"], slot)
-            check_result(active(folder).get((item["name"], slot)))
         never_ran = [slot for slot, previous in slots if previous is None]
         if never_ran:
             numbers = " ".join(f"#{slot}" for slot in never_ran)
@@ -812,6 +828,7 @@ async def _replace_attempt(folder: Path, planned_job: str, slot: int) -> None:
             slots=[slot],
             replaces=original,
             allow_fix=fix,
+            on_trial_result=check_result,
         )
     finally:
         write_summary(folder)
