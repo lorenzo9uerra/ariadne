@@ -36,6 +36,7 @@ filter_max_input_tokens = 32768 # Includes policy, context, candidate, formattin
 filter_context_max_tokens = 4096 # The task's whole reviewer context.
 filter_max_output_tokens = 512
 filter_timeout_seconds = 20
+compact_at_percent = 80 # Summarize the history when the next request would fill this share of the context window.
 model_retries = 10 # Retries on API failures, per generation (Artificial Analysis uses 30).
 bash_output_bytes_per_stream = 65536
 

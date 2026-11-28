@@ -722,11 +722,11 @@ def chat_reply(content, cost=0.000012, finish="stop"):
 GOOD = json.dumps({"reason": "General documentation.", "verdict": "allow"})
 
 
-def ariadne_agent(settings: dict | None = None) -> dict:
-    """Harbor's agent config for the Ariadne agent."""
+def theseus_agent(settings: dict | None = None) -> dict:
+    """Harbor's agent config for Theseus."""
     return {
-        "name": "ariadne",
-        "import_path": "benchmark.agent:AriadneAgent",
+        "name": "theseus",
+        "import_path": "benchmark.agent:Theseus",
         "model_name": (settings or load_draft(model=TEST_MODEL))["models"]["agent"],
         "kwargs": {"config": settings} if settings else {},
     }

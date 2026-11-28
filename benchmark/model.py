@@ -195,6 +195,26 @@ class OpenRouterModel:
         self.usage = dict.fromkeys(
             ("prompt_tokens", "completion_tokens", "cached_tokens"), 0
         )
+        # The last request's length, its reply and the provider's token count
+        # for both, which measure a history that continues from that reply.
+        self.measured: tuple[int, dict, int] | None = None
+
+    def context_tokens(self, messages: list[dict], tools: list[dict]) -> int:
+        """The input tokens of a request with these messages.
+
+        A history that continues from the last reply is measured from the
+        provider's count, with an estimate only for the messages added since:
+        the local tokenizer differs from the model's and overcounts a long
+        history. Any other history is estimated whole.
+        """
+        model = self.config["models"]["agent"]
+        encoding = self.config["agent_route"].get("token_encoding")
+        if self.measured is not None:
+            length, reply, tokens = self.measured
+            if len(messages) > length and messages[length] is reply:
+                added = messages[length + 1 :]
+                return tokens + input_tokens(added, [], model, encoding)
+        return input_tokens(messages, tools, model, encoding)
 
     async def check_route(self) -> None:
         """Check the pinned route, its prices and the key's allowance before any request."""
@@ -270,12 +290,18 @@ class OpenRouterModel:
         self.audit.publish(entry)
 
     async def generate(
-        self, messages: list[dict], tools: list[dict], clock: AttemptClock
+        self,
+        messages: list[dict],
+        tools: list[dict],
+        clock: AttemptClock,
+        tool_choice: str | None = None,
     ) -> dict:
         """One completion, with a spending reservation and retries per request."""
         if not self.ready:
             raise CostAccountingError("Model preflight must pass before generation")
         body, estimate, output = self._request(messages, tools)
+        if tool_choice is not None:
+            body["tool_choice"] = tool_choice
         retries = self.config["budgets"]["model_retries"]
         async with httpx.AsyncClient(
             transport=self.transport, trust_env=False, follow_redirects=False
@@ -299,7 +325,14 @@ class OpenRouterModel:
                     max_output_tokens=output,
                 )
                 try:
-                    return await self._attempt(client, body, entry, clock, remaining)
+                    reply = await self._attempt(client, body, entry, clock, remaining)
+                    usage = reply["usage"]
+                    self.measured = (
+                        len(messages),
+                        reply["message"],
+                        usage["prompt_tokens"] + usage["completion_tokens"],
+                    )
+                    return reply
                 except (httpx.TransportError, TimeoutError) as error:
                     entry.update(
                         status="transport_error", error_type=type(error).__name__
@@ -325,12 +358,7 @@ class OpenRouterModel:
         self, messages: list[dict], tools: list[dict]
     ) -> tuple[dict, int, int]:
         """The request body, its estimated input and the output that still fits."""
-        estimate = input_tokens(
-            messages,
-            tools,
-            self.config["models"]["agent"],
-            self.config["agent_route"].get("token_encoding"),
-        )
+        estimate = self.context_tokens(messages, tools)
         output = min(
             self.config["budgets"]["agent_max_output_tokens"],
             self.prices.context_tokens - estimate,

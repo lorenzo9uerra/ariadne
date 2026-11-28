@@ -1,4 +1,4 @@
-"""The Ariadne agent for Harbor trials: its model, its tools and their limits."""
+"""Theseus, Ariadne's agent for Harbor trials: its model, its tools and their limits."""
 
 import asyncio
 import base64
@@ -44,6 +44,11 @@ from sandbox.container import script
 from sandbox.environment import AriadneDockerEnvironment, OutputLimitExceeded
 
 PROMPT = Path(__file__).with_name("prompts") / "agent.txt"
+# Codex CLI's compaction prompt and summary prefix, unchanged, from
+# github.com/openai/codex at 065e18b (codex-rs/prompts/templates/compact),
+# under the Apache License 2.0.
+COMPACT_PROMPT = PROMPT.with_name("compact.txt").read_text()
+SUMMARY_PREFIX = PROMPT.with_name("compact_prefix.txt").read_text().rstrip()
 
 
 def render_prompt(budgets: dict) -> str:
@@ -196,7 +201,7 @@ def agent_step(step_id: int, reply: dict, calls: list[dict]) -> Step:
     )
 
 
-class AriadneAgent(BaseAgent):
+class Theseus(BaseAgent):
     """Native Harbor agent with Ariadne's controlled tools and spending contract."""
 
     capabilities = AgentCapabilities(atif=True)
@@ -229,7 +234,7 @@ class AriadneAgent(BaseAgent):
 
     @staticmethod
     def name() -> str:
-        return "ariadne"
+        return "theseus"
 
     def version(self) -> str:
         return package_version("ariadne")
@@ -248,7 +253,7 @@ class AriadneAgent(BaseAgent):
     async def setup(self, environment: BaseEnvironment) -> None:
         """Connect the model and filtered web access; check both routes first."""
         if not isinstance(environment, AriadneDockerEnvironment):
-            raise ValueError("The Ariadne agent requires its verified environment")
+            raise ValueError("Theseus requires its verified environment")
         environment.require_submission_tool()
         load_dotenv(ROOT / ".env", override=False)
         ledger = Ledger(
@@ -351,7 +356,7 @@ STOP_REASONS = (
 class AgentAttempt:
     """One live attempt's state: conversation, trajectory, tools and stop reason."""
 
-    def __init__(self, agent: AriadneAgent, environment, instruction: str, context):
+    def __init__(self, agent: Theseus, environment, instruction: str, context):
         assert agent.model is not None and agent.audit is not None
         if agent.backend is None or agent.filter_classifier is None:
             raise ValueError("Web filter setup has not completed")
@@ -379,6 +384,10 @@ class AgentAttempt:
             Step(step_id=2, source="user", message=instruction),
         ]
         self.turns = 0
+        self.compactions = 0
+        self.compact_at = (
+            self.limits["compact_at_percent"] * self.model.prices.prompt_limit // 100
+        )
         self.stop = "agent_turns"
         self.tools = {
             "bash": self.bash,
@@ -398,6 +407,8 @@ class AgentAttempt:
     async def turn(self, number: int) -> bool:
         """One generation and its tool calls; True when the attempt is over."""
         self.turns = number
+        if self.model.context_tokens(self.messages, self.schemas) >= self.compact_at:
+            await self.compact()
         session, limits = self.session, self.limits
         remaining = (
             f"Remaining: {limits['total_tool_calls'] - session.counters.non_submit}"
@@ -456,6 +467,52 @@ class AgentAttempt:
                 }
             )
         return False
+
+    async def compact(self) -> None:
+        """Replace the history with the model's own handoff summary, as Codex does.
+
+        The model writes the summary on its own route with tools off, and the
+        new history keeps the system prompt, the instruction and the summary.
+        If the request does not fit, the oldest turns are dropped until it does.
+        """
+        tokens = self.model.context_tokens(self.messages, self.schemas)
+        head, history = self.messages[:2], self.messages[2:]
+        prompt = {"role": "user", "content": COMPACT_PROMPT}
+        dropped = 0
+        while True:
+            try:
+                reply = await self.model.generate(
+                    head + history + [prompt], self.schemas, self.clock, "none"
+                )
+                break
+            except ContextLimit:
+                # Every turn starts with its budget note, a user message.
+                start = next(
+                    (i for i, m in enumerate(history) if i and m["role"] == "user"),
+                    None,
+                )
+                if start is None:
+                    raise
+                del history[:start]
+                dropped += start
+        summary = reply["message"].get("content") or "(no summary available)"
+        self.steps.append(
+            Step(
+                step_id=len(self.steps) + 1,
+                source="user",
+                message=COMPACT_PROMPT,
+                extra={"compaction": True},
+            )
+        )
+        self.steps.append(agent_step(len(self.steps) + 1, reply, []))
+        self.messages = head + [
+            {"role": "user", "content": f"{SUMMARY_PREFIX}\n{summary}"}
+        ]
+        self.compactions += 1
+        self.audit.record(
+            "compaction", "", tokens_before=tokens, dropped_messages=dropped
+        )
+        self.persist()
 
     async def bash(self, command: str) -> str:
         if not isinstance(command, str) or not command.strip():
@@ -555,6 +612,7 @@ class AgentAttempt:
             "prices": dict(agent.config["agent_route"]["pricing"]),
             "stop_reason": session.stop_reason or self.stop,
             "turns": self.turns,
+            "compactions": self.compactions,
             "non_submit_proposals": session.counters.non_submit,
             "web_proposals": session.counters.web,
             "filter_calls": session.counters.filter_calls,

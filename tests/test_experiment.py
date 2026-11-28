@@ -204,7 +204,7 @@ def test_native_three_attempts_continue_after_success_and_freeze_order(
         for config in configs
     )
     assert all(config.agents[0].kwargs["config"] == settings for config in configs)
-    assert all(config.agents[0].name == "ariadne" for config in configs)
+    assert all(config.agents[0].name == "theseus" for config in configs)
     assert folder.parent == tmp_path / "logs/experiments"
     assert not (folder / "jobs").exists()
     assert all(config.jobs_dir == tmp_path / "jobs" for config in configs)

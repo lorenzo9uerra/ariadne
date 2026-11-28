@@ -250,7 +250,7 @@ def job_config(
         raise ValueError("Review concurrency or automatic retries before changing them")
     if name is not None:
         data["job_name"] = name
-    if agent.get("import_path") == "benchmark.agent:AriadneAgent":
+    if agent.get("import_path") == "benchmark.agent:Theseus":
         limits = settings["budgets"]
         # API retry waits can extend the attempt; leave the agent time to save
         # its timeout record before Harbor cancels it.
@@ -357,8 +357,8 @@ def _planned_job(
         name = f"{name}-{kind}-{numbers}-{uuid4().hex[:8]}"
     name = f"{plan['job_prefix']}-{name}"
     agent = {
-        "name": "ariadne",
-        "import_path": "benchmark.agent:AriadneAgent",
+        "name": "theseus",
+        "import_path": "benchmark.agent:Theseus",
         "model_name": plan["settings"]["models"]["agent"],
         "kwargs": {"config": plan["settings"]},
     }

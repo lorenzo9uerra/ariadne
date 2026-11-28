@@ -21,17 +21,17 @@ from rich.console import Console, Group
 from rich.live import Live
 from rich.progress import Progress
 
-from benchmark.agent import AriadneAgent
+from benchmark.agent import Theseus
 from benchmark.budgets import load_draft
 from benchmark.experiment import create_job, job_config
 from benchmark.tasks import ROOT
 from sandbox.docker_host import ensure_image, select_platform
 from tests.support import (
     SAFE,
-    ariadne_agent,
     assert_isolation_and_cleanup,
     export_task,
     synthetic_package,
+    theseus_agent,
 )
 
 
@@ -101,7 +101,7 @@ def test_job_template_uses_native_schema():
     assert config.n_attempts == 3
     assert config.retry.max_retries == 0
     assert config.artifacts == ["/logs/artifacts"]
-    assert config.agents[0].import_path == "benchmark.agent:AriadneAgent"
+    assert config.agents[0].import_path == "benchmark.agent:Theseus"
     assert (
         config.environment.import_path == "sandbox.environment:AriadneDockerEnvironment"
     )
@@ -112,10 +112,10 @@ def test_live_config_exposes_native_agent_and_model_labels(tmp_path, model):
     from harbor.models.trial.config import AgentConfig
 
     settings = load_draft(model=model)
-    config = AgentConfig.model_validate(ariadne_agent(settings))
-    assert config.name == "ariadne"
+    config = AgentConfig.model_validate(theseus_agent(settings))
+    assert config.name == "theseus"
     assert config.model_name == settings["models"]["agent"]
-    assert AgentFactory.get_agent_class_from_config(config) is AriadneAgent
+    assert AgentFactory.get_agent_class_from_config(config) is Theseus
     job = job_config(
         [tmp_path / "task"],
         tmp_path / "jobs",
@@ -137,7 +137,7 @@ def test_live_config_exposes_native_agent_and_model_labels(tmp_path, model):
     response = asyncio.run(listing())
     assert response.status_code == 200
     row = response.json()["items"][0]
-    assert row["agents"] == ["ariadne"]
+    assert row["agents"] == ["theseus"]
     assert row["models"] == [model]
 
 
