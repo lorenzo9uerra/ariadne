@@ -316,7 +316,7 @@ experiment's plan.
 | Web calls | 30, within the 120 tool calls |
 | Delivered page text | 40,000 characters or 20,000 tokens per part; `web_fetch` reads a longer page in parts with `offset` |
 | Classifier decisions | 60, with a 20-second timeout each |
-| Bash command | 90 seconds and 64 KiB of output per stream |
+| Bash command | 120 seconds unless the call sets `timeout`, up to the time left; 64 KiB of output per stream. A stopped command returns the output it printed |
 | Context | At 80% of the input the route accepts, the model summarizes its work, and the summary replaces the history |
 | Container | 1 CPU, 2 GiB of memory, 128 processes |
 
