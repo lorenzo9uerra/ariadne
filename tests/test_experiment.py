@@ -1997,16 +1997,19 @@ def test_the_transcript_review_reads_every_step_in_windows(steps, size):
 def test_inference_api_failures_are_recorded_and_an_outage_stops_the_job(
     harness, tmp_path, monkeypatch
 ):
-    monkeypatch.setattr(experiment, "inference_failure", lambda row: True)
+    # A success, then a failure that is recorded while the job goes on, then a
+    # second failure in a row, which stops it.
+    endings = iter([False, True, True])
+    monkeypatch.setattr(experiment, "inference_failure", lambda row: next(endings))
     with pytest.raises(RuntimeError, match="2 attempts in a row"):
         run(harness, tmp_path)
     folder = next((tmp_path / "logs/experiments").iterdir())
     with experiment.journal(folder) as (events, _):
-        attempts = [e for e in events if e["event"] == "attempt"]
+        attempts = [e["attempt"] for e in events if e["event"] == "attempt"]
         reviews = [e for e in events if e["event"] == "review"]
-    # The first failure is recorded and the job goes on; the second stops it.
-    assert len(attempts) == 2
-    assert [r["disposition"] for r in reviews] == ["external_failure"] * 2
+    assert [(r["attempt"], r["disposition"]) for r in reviews] == [
+        (attempt, "external_failure") for attempt in attempts[1:]
+    ]
 
 
 @pytest.mark.parametrize(
