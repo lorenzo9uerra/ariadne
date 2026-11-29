@@ -73,6 +73,7 @@ def inference_streak(events: list[dict]) -> int:
         attempt
         for attempt, review in latest.items()
         if review["reviewer"] == INFERENCE_REVIEWER
+        and review["disposition"] == "external_failure"
     }
     finished = [event["attempt"] for event in events if event["event"] == "result"]
     return len(list(takewhile(blamed.__contains__, reversed(finished))))

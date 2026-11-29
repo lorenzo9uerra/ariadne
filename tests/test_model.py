@@ -317,9 +317,13 @@ def test_confirmed_error_charges_release_holds_before_retry(model_factory, monke
     )
 
 
-def test_an_error_in_a_successful_response_is_retried(model_factory, monkeypatch):
+@pytest.mark.parametrize("in_choice", [False, True])
+def test_an_error_in_a_successful_response_is_retried(
+    model_factory, monkeypatch, in_choice
+):
     # A counted run lost an attempt when OpenRouter returned HTTP 200 with an
     # upstream timeout in the body, which was read as a bill missing its cost.
+    # OpenRouter can also put the error in the completion's choice.
     config = load_draft(model="mistralai/mistral-large-4-0")
     config["budgets"]["model_retries"] = 2
     calls = 0
@@ -348,13 +352,15 @@ def test_an_error_in_a_successful_response_is_retried(model_factory, monkeypatch
             )
         calls += 1
         if calls == 1:
-            return httpx.Response(
-                200,
-                json={
-                    "id": "gen-synthetic-body",
-                    "error": {"code": 504, "message": "The operation was aborted"},
-                },
-            )
+            error = {"code": 504, "message": "The operation was aborted"}
+            if not in_choice:
+                return httpx.Response(
+                    200, json={"id": "gen-synthetic-body", "error": error}
+                )
+            data = completion()
+            data["id"] = "gen-synthetic-body"
+            data["choices"][0] |= {"finish_reason": "error", "error": error}
+            return httpx.Response(200, json=data)
         data = completion()
         data["provider"] = config["agent_route"]["provider_name"]
         return httpx.Response(200, json=data)

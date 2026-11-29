@@ -1726,6 +1726,7 @@ def test_resume_flags_retry_interruption_even_after_rejection_holds_are_removed(
     audit.write_text(
         json.dumps(
             {
+                "id": "synthetic/0",
                 "stage": "model_request",
                 "call_id": "synthetic",
                 "status": status,
@@ -2031,7 +2032,8 @@ def test_only_retryable_api_failures_are_blamed_on_the_api(
     audit = tmp_path / "private/audit.jsonl"
     audit.parent.mkdir()
     audit.write_text(
-        json.dumps({"stage": "model_request", "call_id": "c", **last}) + "\n"
+        json.dumps({"id": "c/0", "stage": "model_request", "call_id": "c", **last})
+        + "\n"
     )
     row = {"stop_reason": stop, "path": str(tmp_path / "result.json")}
     assert inference_failure(row) is blamed
@@ -2039,7 +2041,12 @@ def test_only_retryable_api_failures_are_blamed_on_the_api(
 
 def test_the_outage_streak_continues_across_jobs():
     def finished(attempt, blamed):
-        review = {"event": "review", "attempt": attempt, "reviewer": "experiment"}
+        review = {
+            "event": "review",
+            "attempt": attempt,
+            "reviewer": "experiment",
+            "disposition": "external_failure",
+        }
         return [{"event": "result", "attempt": attempt}, *([review] if blamed else [])]
 
     events = [*finished("a", True), *finished("b", False), *finished("c", True)]
@@ -2049,3 +2056,13 @@ def test_the_outage_streak_continues_across_jobs():
     # The owner's later decision on an attempt replaces the automatic one.
     events.append({"event": "review", "attempt": "c", "reviewer": "human"})
     assert experiment.inference_streak(events) == 1
+    # So does a decision to count it, even under the automatic reviewer's name.
+    events.append(
+        {
+            "event": "review",
+            "attempt": "d",
+            "reviewer": "experiment",
+            "disposition": "counted",
+        }
+    )
+    assert experiment.inference_streak(events) == 0

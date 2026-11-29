@@ -115,6 +115,25 @@ def api_error(data: object, api_key: str) -> dict:
     }
 
 
+def response_error(data: object) -> dict | None:
+    """A provider failure reported inside a successful HTTP response.
+
+    OpenRouter sends one, such as an upstream timeout (504) after the
+    connection opened, at the top level or in the completion's only choice. It
+    is a failed request, not a bill.
+    """
+    if not isinstance(data, dict):
+        return None
+    choices = data.get("choices")
+    if not choices:
+        error = data.get("error")
+    elif len(choices) == 1 and isinstance(choices[0], dict):
+        error = choices[0].get("error")
+    else:
+        error = None
+    return error if isinstance(error, dict) else None
+
+
 def error_details(response: httpx.Response, api_key: str) -> dict:
     """An error response's diagnostic fields and request IDs, without credentials."""
     try:
@@ -420,15 +439,11 @@ class OpenRouterModel:
                 "Model API request failed"
             )
         data = response.json()
-        if (
-            isinstance(data, dict)
-            and isinstance(data.get("error"), dict)
-            and not data.get("choices")
-        ):
-            # OpenRouter can report a provider failure inside a successful
-            # HTTP response, such as an upstream timeout (504) after the
-            # connection opened; it is a failed request, not a bill.
-            entry.update(status="body_error", api_error=api_error(data, self.api_key))
+        error = response_error(data)
+        if error is not None:
+            entry.update(
+                status="body_error", api_error=api_error({"error": error}, self.api_key)
+            )
             generation_id = data.get("id")
             if isinstance(generation_id, str) and re.fullmatch(
                 r"gen-[\w-]{1,240}", generation_id
@@ -436,7 +451,7 @@ class OpenRouterModel:
                 entry["generation_id"] = generation_id
             self.audit.publish(entry)
             await self.reconcile_error(client, entry, clock)
-            code = str(data["error"].get("code"))
+            code = str(error.get("code"))
             retryable = code.isdigit() and (code in ("408", "429") or int(code) >= 500)
             entry["retryable"] = retryable
             raise (RetryableAPIError if retryable else ModelAPIError)(
