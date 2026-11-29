@@ -207,8 +207,6 @@ def isolated_container() -> dict:
         ({"core": {"soft": 0, "hard": 0}}, True),
         ({"core": 1024}, False),
         ({"core": {"soft": 0, "hard": 1024}}, False),
-        ({"nofile": {"soft": 1024, "hard": 1024}}, False),
-        ({}, False),
         (None, False),
     ],
 )

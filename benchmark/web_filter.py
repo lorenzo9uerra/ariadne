@@ -121,10 +121,6 @@ class WebFilter:
         # stop after repeated failures.
         self.consecutive_failures = 0
 
-    def check_completed(self) -> None:
-        """A classifier verdict, whatever it says, breaks a failure streak."""
-        self.consecutive_failures = 0
-
     def broken_rule(self, url: str | None) -> str | None:
         """The fixed rule a URL breaks, checked before the classifier, if any."""
         web = self.session.config["web"]
@@ -187,7 +183,8 @@ class WebFilter:
             else:
                 verdict = await self.ask_classifier(stage, tool_name, candidate, entry)
             entry.update(verdict)
-            self.check_completed()
+            # A classifier verdict, whatever it says, breaks a failure streak.
+            self.consecutive_failures = 0
             return verdict
         except Exception as error:
             # Never show a model reason, raw candidate, or backend exception to

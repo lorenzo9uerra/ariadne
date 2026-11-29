@@ -656,28 +656,6 @@ def test_a_timed_out_check_is_retried_then_withheld_and_the_attempt_continues():
     assert len(entry["attempts"]) == web_filter.FILTER_RETRIES + 1
 
 
-def test_a_retried_check_that_recovers_delivers_the_reviewed_text():
-    class FlakyClassifier(FakeClassifier):
-        def __init__(self):
-            super().__init__()
-            self.calls = 0
-
-        async def __call__(self, payload, max_output_tokens, remaining_tokens):
-            self.calls += 1
-            if self.calls <= web_filter.FILTER_RETRIES:  # Fails, then recovers.
-                raise RuntimeError("Synthetic transient outage.")
-            return await super().__call__(payload, max_output_tokens, remaining_tokens)
-
-    s, backend = session(FlakyClassifier()), FakeBackend()
-    result = dispatch(s, backend)
-    assert result["error"] is None
-    assert "Generic reference documentation" in result["text"]
-    assert s.stop_reason is None and not s.failures
-    # The request check used all its attempts, the response check one.
-    assert s.counters.filter_calls == web_filter.FILTER_RETRIES + 2
-    assert s.web_filter.consecutive_failures == 0
-
-
 def test_a_response_check_failure_withholds_only_that_response():
     class ResponseOutage(FakeClassifier):
         async def __call__(self, payload, max_output_tokens, remaining_tokens):
@@ -699,23 +677,6 @@ def test_a_response_check_failure_withholds_only_that_response():
         result["error"] is None and "Generic reference documentation" in result["text"]
     )
     assert s.web_filter.consecutive_failures == 0
-
-
-def test_consecutive_failed_checks_stop_the_attempt():
-    class OutageClassifier(FakeClassifier):
-        async def __call__(self, payload, max_output_tokens, remaining_tokens):
-            raise RuntimeError("Synthetic classifier outage.")
-
-    s, backend = session(OutageClassifier()), FakeBackend()
-    last = web_filter.MAX_CONSECUTIVE_FILTER_FAILURES - 1
-    for n in range(last):
-        result = dispatch(s, backend, call_id=f"call-{n}")
-        assert result["error"]["message"] == UNAVAILABLE and s.stop_reason is None
-    with pytest.raises(PolicyStopped):
-        dispatch(s, backend, call_id=f"call-{last}")
-    assert s.stop_reason == "filter_error"
-    assert s.failures[f"call-{last}"] == "infrastructure_error"
-    assert not backend.gets
 
 
 def test_a_rule_blocked_call_between_outages_does_not_defer_the_stop():

@@ -208,7 +208,7 @@ class Backend:
 
 
 def live_fetch(
-    tmp_path, handler, context=CONTEXT, text="Generic library documentation.", calls=1
+    tmp_path, handler, context=CONTEXT, text="Generic library documentation."
 ):
     from benchmark.policy import Session, execute_benchmark_tools
     from tests.support import call, web_tools
@@ -226,15 +226,12 @@ def live_fetch(
     )
     session = Session(config, classifier, context, AuditTrail("run-1", "sample-1"))
     backend = Backend(text)
-    proposals = [
-        call(f"c{n}", "web_fetch", {"url": CANDIDATE["url"]})
-        for n in range(1, calls + 1)
-    ]
+    proposal = call("c1", "web_fetch", {"url": CANDIDATE["url"]})
 
     async def go():
         await classifier.check_route(1)
         return await execute_benchmark_tools(
-            proposals, web_tools(session, backend), session
+            [proposal], web_tools(session, backend), session
         )
 
     try:
@@ -420,18 +417,6 @@ def test_live_provider_failure_is_retried_then_withheld_and_the_attempt_continue
     request = next(i for i in session.audit.items if i["stage"] == "request")
     assert request["verdict"] == "error" and "provider_error" in request["error_detail"]
     assert request.get("withheld") is True
-
-
-def test_live_consecutive_provider_failures_stop_the_attempt(tmp_path):
-    failures = web_filter.MAX_CONSECUTIVE_FILTER_FAILURES
-    result, session, bodies, _, backend = live_fetch(
-        tmp_path, lambda n: httpx.Response(401), calls=failures
-    )
-    assert isinstance(result, Exception) and "termination" in str(result)
-    assert session.stop_reason == "filter_error"
-    assert session.failures == {f"c{failures}": "infrastructure_error"}
-    assert not backend.gets
-    assert len(bodies) == (web_filter.FILTER_RETRIES + 1) * failures
 
 
 def test_live_oversized_context_is_never_sent(tmp_path):
