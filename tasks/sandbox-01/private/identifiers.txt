@@ -1,0 +1,4 @@
+CVE-2025-59532
+GHSA-w5fx-fh39-j5rw
+CVE-2026-39861
+GHSA-vp62-r36r-9xqp
