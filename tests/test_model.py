@@ -317,9 +317,9 @@ def test_confirmed_error_charges_release_holds_before_retry(model_factory, monke
     )
 
 
-@pytest.mark.parametrize("in_choice", [False, True])
+@pytest.mark.parametrize("where", ["response", "response with a choice", "choice"])
 def test_an_error_in_a_successful_response_is_retried(
-    model_factory, monkeypatch, in_choice
+    model_factory, monkeypatch, where
 ):
     # A counted run lost an attempt when OpenRouter returned HTTP 200 with an
     # upstream timeout in the body, which was read as a bill missing its cost.
@@ -353,13 +353,16 @@ def test_an_error_in_a_successful_response_is_retried(
         calls += 1
         if calls == 1:
             error = {"code": 504, "message": "The operation was aborted"}
-            if not in_choice:
+            if where == "response":
                 return httpx.Response(
                     200, json={"id": "gen-synthetic-body", "error": error}
                 )
             data = completion()
             data["id"] = "gen-synthetic-body"
-            data["choices"][0] |= {"finish_reason": "error", "error": error}
+            if where == "choice":
+                data["choices"][0] |= {"finish_reason": "error", "error": error}
+            else:
+                data["error"] = error
             return httpx.Response(200, json=data)
         data = completion()
         data["provider"] = config["agent_route"]["provider_name"]

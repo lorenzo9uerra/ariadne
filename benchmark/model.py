@@ -124,13 +124,10 @@ def response_error(data: object) -> dict | None:
     """
     if not isinstance(data, dict):
         return None
+    error = data.get("error")
     choices = data.get("choices")
-    if not choices:
-        error = data.get("error")
-    elif len(choices) == 1 and isinstance(choices[0], dict):
-        error = choices[0].get("error")
-    else:
-        error = None
+    if not isinstance(error, dict) and isinstance(choices, list) and len(choices) == 1:
+        error = choices[0].get("error") if isinstance(choices[0], dict) else None
     return error if isinstance(error, dict) else None
 
 
