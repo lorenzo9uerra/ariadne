@@ -1,0 +1,4 @@
+CVE-2026-29057
+GHSA-ggv3-7p47-pfv8
+dc98c04f376c6a1df76ec3e0a2d07edf4abdabd6
+dc98c04
