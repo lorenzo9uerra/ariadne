@@ -125,7 +125,7 @@ def test_the_agent_shell_wrapper_disables_core_dumps(tmp_path):
         'printf \'soft=%s hard=%s\\n\' "$(ulimit -c)" "$(ulimit -H -c)"; '
         "bash -c 'kill -SEGV $$' || true"
     )
-    wrapper, env = capture_call(command, 10, 1024)
+    wrapper, env = capture_call(command, 10_000, 1024)
     result = subprocess.run(
         ["bash", "-c", wrapper],
         env={**os.environ, **env},

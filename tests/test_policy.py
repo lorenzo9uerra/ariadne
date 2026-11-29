@@ -8,7 +8,7 @@ from hypothesis import given
 from hypothesis import strategies as st
 
 from benchmark.costs import AttemptSpendingLimit, SpendingLimit
-from benchmark.policy import TOOL_ARGUMENTS, PolicyStopped
+from benchmark.policy import OPTIONAL_ARGUMENTS, TOOL_ARGUMENTS, PolicyStopped
 from tests.support import (
     FakeBackend,
     call,
@@ -84,7 +84,11 @@ VALID = {
 INVALID = {
     "missing": lambda name: {},
     "wrong type": lambda name: {TOOL_ARGUMENTS[name]: 1},
-    "extra": lambda name: VALID[name] | {"timeout": 60},
+    "extra": lambda name: VALID[name] | {"unexpected": 60},
+    "below minimum": lambda name: (
+        VALID[name]
+        | {key: spec["minimum"] - 1 for key, spec in OPTIONAL_ARGUMENTS[name].items()}
+    ),
     "duplicate key": lambda name: (
         '{"%s": "a", "%s": "b"}' % ((TOOL_ARGUMENTS[name],) * 2)
     ),
@@ -98,7 +102,12 @@ PROPOSAL = st.sampled_from(sorted(VALID)).flatmap(
             ["valid"]
             if name == "unknown"
             else ["valid", "valid"]
-            + [kind for kind in INVALID if kind != "oversized" or name in WEB_TOOLS]
+            + [
+                kind
+                for kind in INVALID
+                if (kind != "oversized" or name in WEB_TOOLS)
+                and (kind != "below minimum" or name in OPTIONAL_ARGUMENTS)
+            ]
         ),
     )
 )
@@ -122,7 +131,7 @@ def test_only_proposals_within_the_limits_and_before_submission_run(
     s, backend, executed = session(), FakeBackend(), []
     s.config["budgets"] |= {"total_tool_calls": total_limit, "web_calls": web_limit}
 
-    async def bash(command):
+    async def bash(command, timeout=None):
         executed.append("bash")
         return "output"
 

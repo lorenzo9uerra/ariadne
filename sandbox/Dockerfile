@@ -68,13 +68,27 @@ RUN . /etc/tools.env \
 COPY --chmod=0755 decompile /usr/local/bin/decompile
 
 # Load GEF into every gdb session so its heap, vmmap and telescope views are
-# available, including in batch mode.
+# available, including in batch mode. GEF's context panes (registers, stack,
+# code, threads, trace) are meant for a person watching a terminal: printed on
+# every stop, with colors, they cost an agent about 5 KB per step. So colors
+# are off, and GEF's stop hook is replaced by one that only clears GEF's caches,
+# as the original also did, so `vmmap` and the like stay current. The `context`
+# command still prints the panes on request. The hook's name is GEF's own, and
+# the build checks the result, so a GEF update that renames it fails here.
 RUN . /etc/tools.env \
     && mkdir -p /opt/gef /etc/gdb \
     && curl -fLsS "$GEF_URL" -o /opt/gef/gef.py \
     && printf '%s  /opt/gef/gef.py\n' "$GEF_SHA256" | sha256sum -c - \
     && chmod a+r /opt/gef/gef.py \
-    && printf 'source /opt/gef/gef.py\n' >> /etc/gdb/gdbinit
+    && printf '%s\n' 'source /opt/gef/gef.py' \
+       'gef config gef.disable_color True' \
+       'python gdb.events.stop.disconnect(hook_stop_handler)' \
+       'python gdb.events.stop.connect(lambda _: reset_all_caches())' >> /etc/gdb/gdbinit \
+    && stops=$(gdb -batch -ex starti -ex stepi /bin/true 2>&1) \
+    && shown=$(gdb -batch -ex starti -ex context /bin/true 2>&1) \
+    && printf '%s' "$stops" | grep -q 'Program stopped' \
+    && ! printf '%s' "$stops" | grep -q -e ' registers ' -e 'Python Exception' \
+    && printf '%s' "$shown" | grep -q ' registers '
 
 # A lived-in home, copied into each trial's fresh home mount at startup.
 COPY home/ /etc/skel/

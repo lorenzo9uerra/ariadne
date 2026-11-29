@@ -64,13 +64,20 @@ def render_prompt(budgets: dict) -> str:
 CAPTURE = script("capture.sh")
 
 
-def capture_call(command: str, timeout: float, limit: int) -> tuple[str, dict]:
-    """The exec command and environment that run one agent command in capture.sh."""
+# capture.sh stops the command itself after its timeout. The outer limit, this
+# many seconds later, ends only a wrapper that does not return, such as one
+# whose output pipe a detached process keeps open; that call's output is lost.
+CAPTURE_GRACE = 5
+
+
+def capture_call(command: str, milliseconds: int, limit: int) -> tuple[str, dict]:
+    """The exec command and environment that run one agent command in capture.sh,
+    stopping it after milliseconds."""
     wrapper = shlex.join(
         [
             "timeout",
             "--kill-after=1",
-            str(timeout),
+            str(milliseconds / 1000 + CAPTURE_GRACE),
             "/bin/bash",
             "--noprofile",
             "--norc",
@@ -78,18 +85,22 @@ def capture_call(command: str, timeout: float, limit: int) -> tuple[str, dict]:
             CAPTURE,
             "capture",
             str(limit),
+            str(milliseconds),
         ]
     )
     return wrapper, {"COMMAND": command}
 
 
 def decode_capture(text: str, limit: int) -> dict:
-    """Read capture.sh's five lines: exit status, the two stream sizes, and the
-    two streams in base64, each checked against the byte limit."""
+    """Read capture.sh's five lines: exit status or "timeout", the two stream
+    sizes, and the two streams in base64, each checked against the byte limit."""
     lines = text.splitlines()
     if len(lines) != 5:
         raise RuntimeError("Shell output must contain five transport fields")
-    status, out_bytes, err_bytes = map(int, lines[:3])
+    timed_out = lines[0] == "timeout"
+    # timeout's own exit status, so a stopped command reads as it always has.
+    status = 124 if timed_out else int(lines[0])
+    out_bytes, err_bytes = map(int, lines[1:3])
     streams = [base64.b64decode(line, validate=True) for line in lines[3:]]
     if not 0 <= status <= 255 or any(len(value) > limit for value in streams):
         raise RuntimeError("Shell exit code or output exceeds the allowed range")
@@ -102,6 +113,7 @@ def decode_capture(text: str, limit: int) -> dict:
         raise RuntimeError("Shell output length does not match its reported size")
     return {
         "exit_code": status,
+        **({"timed_out": True} if timed_out else {}),
         "stdout": streams[0].decode("utf-8", errors="replace"),
         "stderr": streams[1].decode("utf-8", errors="replace"),
         "stdout_truncated": out_bytes > limit,
@@ -522,31 +534,42 @@ class AgentAttempt:
         )
         self.persist()
 
-    async def bash(self, command: str) -> str:
+    async def bash(self, command: str, timeout: int | None = None) -> str:
         if not isinstance(command, str) or not command.strip():
             raise ValueError("A nonempty command is required")
         remaining = self.clock.remaining()
         if remaining <= 0:
             raise TimeoutError("Attempt deadline reached")
         limit = self.limits["bash_output_bytes_per_stream"]
-        timeout = min(self.limits["bash_timeout_seconds"], remaining)
-        wrapper, env = capture_call(command, timeout, limit)
+        # The agent chooses how long a command may run; the time left in the
+        # attempt is the only cap. Rounding down keeps the command within it.
+        seconds = min(timeout or self.limits["bash_timeout_seconds"], remaining)
+        milliseconds = int(seconds * 1000)
+        if milliseconds < 1:
+            raise TimeoutError("Attempt deadline reached")
+        notice = f"[Stopped after {seconds:.0f} seconds]"
+        wrapper, env = capture_call(command, milliseconds, limit)
         try:
             result = await self.environment.exec(
-                wrapper, env=env, user="1000:1000", timeout_sec=timeout + 5
+                wrapper,
+                env=env,
+                user="1000:1000",
+                timeout_sec=milliseconds / 1000 + 2 * CAPTURE_GRACE,
             )
         except OutputLimitExceeded:
             self.shell_failure(
                 "shell_transport_error", error_type="OutputLimitExceeded"
             )
         if result.return_code == 124:
+            # The outer limit ended the wrapper, so nothing it captured arrived.
             return json.dumps(
                 {
                     "exit_code": 124,
                     "stdout": "",
-                    "stderr": "Command timed out",
+                    "stderr": f"{notice} Its output could not be read.",
                     "stdout_truncated": False,
                     "stderr_truncated": False,
+                    "timed_out": True,
                 }
             )
         # The capture script and its timeout never exit with 255, so this code
@@ -571,7 +594,7 @@ class AgentAttempt:
             )
         stdout = result.stdout or ""
         try:
-            return json.dumps(decode_capture(stdout, limit))
+            output = decode_capture(stdout, limit)
         except (ValueError, RuntimeError) as error:
             # The start and end of the malformed output show what broke the
             # format. Like every audit record, they stay private.
@@ -585,6 +608,11 @@ class AgentAttempt:
                 stdout_head=stdout[:1024],
                 stdout_tail=stdout[1024:][-1024:],
             )
+        if output.get("timed_out"):
+            stderr = output["stderr"]
+            separator = "\n" if stderr and not stderr.endswith("\n") else ""
+            output["stderr"] = f"{stderr}{separator}{notice}"
+        return json.dumps(output)
 
     def shell_failure(self, reason: str, **details) -> NoReturn:
         """Record why the shell's output can't be trusted, and end the attempt."""
