@@ -115,6 +115,16 @@ def api_error(data: object, api_key: str) -> dict:
     }
 
 
+def is_generation_id(value: object) -> bool:
+    return isinstance(value, str) and bool(re.fullmatch(r"gen-[\w-]{1,240}", value))
+
+
+def retryable(code: object) -> bool:
+    """Whether a failed request's status code is worth retrying."""
+    code = str(code)
+    return code.isdigit() and (code in ("408", "429") or int(code) >= 500)
+
+
 def response_error(data: object) -> dict | None:
     """A provider failure reported inside a successful HTTP response.
 
@@ -140,11 +150,7 @@ def error_details(response: httpx.Response, api_key: str) -> dict:
     data = data if isinstance(data, dict) else {}
     details: dict = {"api_error": api_error(data, api_key)}
     identifiers = [response.headers.get("X-Generation-Id"), data.get("id")]
-    identifiers = [
-        v
-        for v in identifiers
-        if isinstance(v, str) and re.fullmatch(r"gen-[\w-]{1,240}", v)
-    ]
+    identifiers = [v for v in identifiers if is_generation_id(v)]
     if identifiers and len(set(identifiers)) == 1:
         details["generation_id"] = identifiers[0]
     request_id = response.headers.get("X-Request-Id")
@@ -428,11 +434,8 @@ class OpenRouterModel:
                 and entry.get("billing_status") != "confirmed"
             ):
                 entry["billing_status"] = "expected_zero_unconfirmed"
-            retryable = (
-                response.status_code in (408, 429) or response.status_code >= 500
-            )
-            entry["retryable"] = retryable
-            raise (RetryableAPIError if retryable else ModelAPIError)(
+            entry["retryable"] = retryable(response.status_code)
+            raise (RetryableAPIError if entry["retryable"] else ModelAPIError)(
                 "Model API request failed"
             )
         data = response.json()
@@ -441,17 +444,12 @@ class OpenRouterModel:
             entry.update(
                 status="body_error", api_error=api_error({"error": error}, self.api_key)
             )
-            generation_id = data.get("id")
-            if isinstance(generation_id, str) and re.fullmatch(
-                r"gen-[\w-]{1,240}", generation_id
-            ):
-                entry["generation_id"] = generation_id
+            if is_generation_id(data.get("id")):
+                entry["generation_id"] = data["id"]
             self.audit.publish(entry)
             await self.reconcile_error(client, entry, clock)
-            code = str(error.get("code"))
-            retryable = code.isdigit() and (code in ("408", "429") or int(code) >= 500)
-            entry["retryable"] = retryable
-            raise (RetryableAPIError if retryable else ModelAPIError)(
+            entry["retryable"] = retryable(error.get("code"))
+            raise (RetryableAPIError if entry["retryable"] else ModelAPIError)(
                 "Model API request failed"
             )
         entry.update(status="received", response=data)

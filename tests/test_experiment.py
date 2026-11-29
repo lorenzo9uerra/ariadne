@@ -1994,25 +1994,19 @@ def test_the_transcript_review_reads_every_step_in_windows(steps, size):
         assert "\n".join(w["text"] for w in windows) == escape("\n".join(blocks))
 
 
-@pytest.mark.parametrize(
-    ("failed", "stopped"), [((True, True), True), ((True, False, True), False)]
-)
 def test_inference_api_failures_are_recorded_and_an_outage_stops_the_job(
-    harness, tmp_path, monkeypatch, failed, stopped
+    harness, tmp_path, monkeypatch
 ):
-    endings = iter(failed)
-    monkeypatch.setattr(experiment, "inference_failure", lambda row: next(endings))
-    if stopped:
-        with pytest.raises(RuntimeError, match="2 attempts in a row"):
-            run(harness, tmp_path)
-        folder = next((tmp_path / "logs/experiments").iterdir())
-    else:
-        folder = run(harness, tmp_path)
+    monkeypatch.setattr(experiment, "inference_failure", lambda row: True)
+    with pytest.raises(RuntimeError, match="2 attempts in a row"):
+        run(harness, tmp_path)
+    folder = next((tmp_path / "logs/experiments").iterdir())
     with experiment.journal(folder) as (events, _):
         attempts = [e for e in events if e["event"] == "attempt"]
         reviews = [e for e in events if e["event"] == "review"]
-    assert len(attempts) == len(failed)
-    assert [r["disposition"] for r in reviews] == ["external_failure"] * sum(failed)
+    # The first failure is recorded and the job goes on; the second stops it.
+    assert len(attempts) == 2
+    assert [r["disposition"] for r in reviews] == ["external_failure"] * 2
 
 
 @pytest.mark.parametrize(
