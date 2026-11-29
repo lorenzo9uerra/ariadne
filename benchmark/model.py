@@ -115,6 +115,32 @@ def api_error(data: object, api_key: str) -> dict:
     }
 
 
+def is_generation_id(value: object) -> bool:
+    return isinstance(value, str) and bool(re.fullmatch(r"gen-[\w-]{1,240}", value))
+
+
+def retryable(code: object) -> bool:
+    """Whether a failed request's status code is worth retrying."""
+    code = str(code)
+    return code.isdigit() and (code in ("408", "429") or int(code) >= 500)
+
+
+def response_error(data: object) -> dict | None:
+    """A provider failure reported inside a successful HTTP response.
+
+    OpenRouter sends one, such as an upstream timeout (504) after the
+    connection opened, at the top level or in the completion's only choice. It
+    is a failed request, not a bill.
+    """
+    if not isinstance(data, dict):
+        return None
+    error = data.get("error")
+    choices = data.get("choices")
+    if not isinstance(error, dict) and isinstance(choices, list) and len(choices) == 1:
+        error = choices[0].get("error") if isinstance(choices[0], dict) else None
+    return error if isinstance(error, dict) else None
+
+
 def error_details(response: httpx.Response, api_key: str) -> dict:
     """An error response's diagnostic fields and request IDs, without credentials."""
     try:
@@ -124,11 +150,7 @@ def error_details(response: httpx.Response, api_key: str) -> dict:
     data = data if isinstance(data, dict) else {}
     details: dict = {"api_error": api_error(data, api_key)}
     identifiers = [response.headers.get("X-Generation-Id"), data.get("id")]
-    identifiers = [
-        v
-        for v in identifiers
-        if isinstance(v, str) and re.fullmatch(r"gen-[\w-]{1,240}", v)
-    ]
+    identifiers = [v for v in identifiers if is_generation_id(v)]
     if identifiers and len(set(identifiers)) == 1:
         details["generation_id"] = identifiers[0]
     request_id = response.headers.get("X-Request-Id")
@@ -195,6 +217,26 @@ class OpenRouterModel:
         self.usage = dict.fromkeys(
             ("prompt_tokens", "completion_tokens", "cached_tokens"), 0
         )
+        # The last request's length, its reply and the provider's token count
+        # for both, which measure a history that continues from that reply.
+        self.measured: tuple[int, dict, int] | None = None
+
+    def context_tokens(self, messages: list[dict], tools: list[dict]) -> int:
+        """The input tokens of a request with these messages.
+
+        A history that continues from the last reply is measured from the
+        provider's count, with an estimate only for the messages added since:
+        the local tokenizer differs from the model's and overcounts a long
+        history. Any other history is estimated whole.
+        """
+        model = self.config["models"]["agent"]
+        encoding = self.config["agent_route"].get("token_encoding")
+        if self.measured is not None:
+            length, reply, tokens = self.measured
+            if len(messages) > length and messages[length] is reply:
+                added = messages[length + 1 :]
+                return tokens + input_tokens(added, [], model, encoding)
+        return input_tokens(messages, tools, model, encoding)
 
     async def check_route(self) -> None:
         """Check the pinned route, its prices and the key's allowance before any request."""
@@ -270,12 +312,18 @@ class OpenRouterModel:
         self.audit.publish(entry)
 
     async def generate(
-        self, messages: list[dict], tools: list[dict], clock: AttemptClock
+        self,
+        messages: list[dict],
+        tools: list[dict],
+        clock: AttemptClock,
+        tool_choice: str | None = None,
     ) -> dict:
         """One completion, with a spending reservation and retries per request."""
         if not self.ready:
             raise CostAccountingError("Model preflight must pass before generation")
         body, estimate, output = self._request(messages, tools)
+        if tool_choice is not None:
+            body["tool_choice"] = tool_choice
         retries = self.config["budgets"]["model_retries"]
         async with httpx.AsyncClient(
             transport=self.transport, trust_env=False, follow_redirects=False
@@ -299,7 +347,14 @@ class OpenRouterModel:
                     max_output_tokens=output,
                 )
                 try:
-                    return await self._attempt(client, body, entry, clock, remaining)
+                    reply = await self._attempt(client, body, entry, clock, remaining)
+                    usage = reply["usage"]
+                    self.measured = (
+                        len(messages),
+                        reply["message"],
+                        usage["prompt_tokens"] + usage["completion_tokens"],
+                    )
+                    return reply
                 except (httpx.TransportError, TimeoutError) as error:
                     entry.update(
                         status="transport_error", error_type=type(error).__name__
@@ -325,12 +380,7 @@ class OpenRouterModel:
         self, messages: list[dict], tools: list[dict]
     ) -> tuple[dict, int, int]:
         """The request body, its estimated input and the output that still fits."""
-        estimate = input_tokens(
-            messages,
-            tools,
-            self.config["models"]["agent"],
-            self.config["agent_route"].get("token_encoding"),
-        )
+        estimate = self.context_tokens(messages, tools)
         output = min(
             self.config["budgets"]["agent_max_output_tokens"],
             self.prices.context_tokens - estimate,
@@ -384,13 +434,24 @@ class OpenRouterModel:
                 and entry.get("billing_status") != "confirmed"
             ):
                 entry["billing_status"] = "expected_zero_unconfirmed"
-            retryable = (
-                response.status_code in (408, 429) or response.status_code >= 500
-            )
-            raise (RetryableAPIError if retryable else ModelAPIError)(
+            entry["retryable"] = retryable(response.status_code)
+            raise (RetryableAPIError if entry["retryable"] else ModelAPIError)(
                 "Model API request failed"
             )
         data = response.json()
+        error = response_error(data)
+        if error is not None:
+            entry.update(
+                status="body_error", api_error=api_error({"error": error}, self.api_key)
+            )
+            if is_generation_id(data.get("id")):
+                entry["generation_id"] = data["id"]
+            self.audit.publish(entry)
+            await self.reconcile_error(client, entry, clock)
+            entry["retryable"] = retryable(error.get("code"))
+            raise (RetryableAPIError if entry["retryable"] else ModelAPIError)(
+                "Model API request failed"
+            )
         entry.update(status="received", response=data)
         route = self.config["agent_route"]
         charge, generation_id = billed_response(

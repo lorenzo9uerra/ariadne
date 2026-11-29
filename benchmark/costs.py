@@ -312,6 +312,7 @@ def check_endpoint(data: dict, config: dict, prices: Prices) -> None:
         or endpoint["max_completion_tokens"]
         < config["budgets"]["agent_max_output_tokens"]
         or "tools" not in endpoint["supported_parameters"]
+        or "tool_choice" not in endpoint["supported_parameters"]
         or route["output_token_parameter"]
         not in ("max_tokens", "max_completion_tokens")
         or route["output_token_parameter"] not in endpoint["supported_parameters"]

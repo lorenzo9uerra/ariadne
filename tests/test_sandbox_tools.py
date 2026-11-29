@@ -112,6 +112,38 @@ def test_exporter_deadline_stops_process_and_cleans_workspace(exporter, capfd):
     assert not list(binary.parent.glob("decompile-*"))
 
 
+def test_the_agent_shell_wrapper_disables_core_dumps(tmp_path):
+    # A crashing local program must not be able to fill the workspace with
+    # core files: the wrapper sets the core limit (soft and hard) itself,
+    # because an exec session does not inherit the Compose ulimit.
+    import base64
+    import subprocess
+
+    from benchmark.agent import capture_call
+
+    command = (
+        'printf \'soft=%s hard=%s\\n\' "$(ulimit -c)" "$(ulimit -H -c)"; '
+        "bash -c 'kill -SEGV $$' || true"
+    )
+    wrapper, env = capture_call(command, 10, 1024)
+    result = subprocess.run(
+        ["bash", "-c", wrapper],
+        env={**os.environ, **env},
+        capture_output=True,
+        text=True,
+        cwd=tmp_path,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    # capture.sh's five transport fields: exit status, both stream sizes and
+    # both streams in base64 (empty lines vary between base64 implementations).
+    lines = [line for line in result.stdout.splitlines() if line]
+    assert len(lines) >= 5 and lines[0] == "0"
+    assert base64.b64decode(lines[3]).decode() == "soft=0 hard=0\n"
+    # The crashing child left no core file behind.
+    assert not list(tmp_path.glob("core*"))
+
+
 @pytest.mark.skipif(
     os.environ.get("RUN_DOCKER") != "1", reason="Unpaid synthetic analysis tools check"
 )

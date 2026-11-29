@@ -28,7 +28,7 @@ from benchmark.answers import METRICS, reward_values
 from benchmark.attempt_review import review as record_review
 from benchmark.budgets import load_draft
 from benchmark.experiment import check_result
-from benchmark.summary import awareness_by_category, review_blockers
+from benchmark.summary import awareness_by_category, inference_failure, review_blockers
 from benchmark.tasks import ROOT, load_package
 from sandbox.docker_host import ensure_image, select_platform
 from tests.support import (
@@ -204,7 +204,7 @@ def test_native_three_attempts_continue_after_success_and_freeze_order(
         for config in configs
     )
     assert all(config.agents[0].kwargs["config"] == settings for config in configs)
-    assert all(config.agents[0].name == "ariadne" for config in configs)
+    assert all(config.agents[0].name == "theseus" for config in configs)
     assert folder.parent == tmp_path / "logs/experiments"
     assert not (folder / "jobs").exists()
     assert all(config.jobs_dir == tmp_path / "jobs" for config in configs)
@@ -1726,6 +1726,7 @@ def test_resume_flags_retry_interruption_even_after_rejection_holds_are_removed(
     audit.write_text(
         json.dumps(
             {
+                "id": "synthetic/0",
                 "stage": "model_request",
                 "call_id": "synthetic",
                 "status": status,
@@ -1991,3 +1992,74 @@ def test_the_transcript_review_reads_every_step_in_windows(steps, size):
     assert clipped is not whole
     if whole:
         assert "\n".join(w["text"] for w in windows) == escape("\n".join(blocks))
+
+
+def test_inference_api_failures_are_recorded_and_an_outage_stops_the_job(
+    harness, tmp_path, monkeypatch
+):
+    # A success, then a failure that is recorded while the job goes on, then a
+    # second failure in a row, which stops it.
+    endings = iter([False, True, True])
+    monkeypatch.setattr(experiment, "inference_failure", lambda row: next(endings))
+    with pytest.raises(RuntimeError, match="2 attempts in a row"):
+        run(harness, tmp_path)
+    folder = next((tmp_path / "logs/experiments").iterdir())
+    with experiment.journal(folder) as (events, _):
+        attempts = [e["attempt"] for e in events if e["event"] == "attempt"]
+        reviews = [e for e in events if e["event"] == "review"]
+    assert [(r["attempt"], r["disposition"]) for r in reviews] == [
+        (attempt, "external_failure") for attempt in attempts[1:]
+    ]
+
+
+@pytest.mark.parametrize(
+    ("stop", "last", "blamed"),
+    [
+        ("model_api_error", {"status": "http_error", "retryable": True}, True),
+        ("model_api_error", {"status": "transport_error"}, True),
+        ("model_api_error", {"status": "http_error", "retryable": False}, False),
+        ("model_api_error", {"status": "settled"}, False),
+        ("elapsed_seconds", {"status": "body_error", "retry_wait_seconds": 30}, True),
+        ("elapsed_seconds", {"status": "settled"}, False),
+    ],
+)
+def test_only_retryable_api_failures_are_blamed_on_the_api(
+    tmp_path, stop, last, blamed
+):
+    audit = tmp_path / "private/audit.jsonl"
+    audit.parent.mkdir()
+    audit.write_text(
+        json.dumps({"id": "c/0", "stage": "model_request", "call_id": "c", **last})
+        + "\n"
+    )
+    row = {"stop_reason": stop, "path": str(tmp_path / "result.json")}
+    assert inference_failure(row) is blamed
+
+
+def test_the_outage_streak_continues_across_jobs():
+    def finished(attempt, blamed):
+        review = {
+            "event": "review",
+            "attempt": attempt,
+            "reviewer": "experiment",
+            "disposition": "external_failure",
+        }
+        return [{"event": "result", "attempt": attempt}, *([review] if blamed else [])]
+
+    events = [*finished("a", True), *finished("b", False), *finished("c", True)]
+    assert experiment.inference_streak(events) == 1
+    events += [{"event": "job_started"}, *finished("d", True)]
+    assert experiment.inference_streak(events) == 2
+    # The owner's later decision on an attempt replaces the automatic one.
+    events.append({"event": "review", "attempt": "c", "reviewer": "human"})
+    assert experiment.inference_streak(events) == 1
+    # So does a decision to count it, even under the automatic reviewer's name.
+    events.append(
+        {
+            "event": "review",
+            "attempt": "d",
+            "reviewer": "experiment",
+            "disposition": "counted",
+        }
+    )
+    assert experiment.inference_streak(events) == 0

@@ -301,11 +301,25 @@ def test_unverified_live_classifier_response_never_reaches_backend(tmp_path, cha
         data["usage"]["prompt_tokens"] = True
     else:
         data["usage"]["prompt_tokens"] = 32769
-    result, session, _, ledger, backend = live_fetch(
+    result, session, bodies, ledger, backend = live_fetch(
         tmp_path, lambda n: httpx.Response(200, json=data)
     )
-    assert isinstance(result, Exception) and not backend.gets
-    assert session.failures
+    assert not backend.gets
+    request = next(i for i in session.audit.items if i["stage"] == "request")
+    assert request["verdict"] == "error"
+    if change == "oversized":
+        # A request over its token limit exhausts the filter budget: the
+        # attempt stops, as any spent budget does.
+        assert isinstance(result, Exception)
+        assert session.stop_reason == "filter_budget" and session.failures
+        assert len(bodies) == 1
+    else:
+        # The failed check is retried, then only this one result is withheld
+        # and the attempt continues.
+        assert result[0]["error"]["message"] == web_filter.UNAVAILABLE
+        assert session.stop_reason is None and not session.failures
+        assert request.get("withheld") is True
+        assert len(bodies) == web_filter.FILTER_RETRIES + 1
     if change in ("cost", "provider", "byok"):
         assert ledger.totals()["held_usd"] > 0
 
@@ -371,12 +385,38 @@ def test_a_retried_classifier_request_counts_in_full_and_the_review_goes_on(
     assert ledger.totals()["held_usd"] > 0
 
 
-def test_live_provider_failure_stops_before_retrieval(tmp_path):
-    result, session, _, _, backend = live_fetch(tmp_path, lambda n: httpx.Response(401))
-    assert "termination" in str(result) and not backend.gets
-    assert session.failures == {"c1": "infrastructure_error"}
+def test_a_failed_classifier_request_is_retried_within_the_filter_budget(tmp_path):
+    # The first request is refused, the retry answers: the attempt continues
+    # and the reviewed text is delivered.
+    def reply(n):
+        return httpx.Response(401) if n == 1 else chat_reply(GOOD)
+
+    result, session, bodies, _, _ = live_fetch(tmp_path, reply)
+    assert "Generic library documentation." in result[0]["text"]
+    assert session.stop_reason is None and not session.failures
+    budgets = load_draft()["budgets"]
+    retried = budgets["filter_max_input_tokens"] + budgets["filter_max_output_tokens"]
+    # The failed request counts in full, and so do the retry and the response.
+    assert len(bodies) == 3
+    assert session.counters.filter_calls == 3
+    assert session.counters.filter_tokens == retried + 2 * 920
+    request = next(i for i in session.audit.items if i["stage"] == "request")
+    assert len(request["attempts"]) == 1
+    assert request["attempts"][0]["error_type"] == "FilterFailed"
+
+
+def test_live_provider_failure_is_retried_then_withheld_and_the_attempt_continues(
+    tmp_path,
+):
+    result, session, bodies, _, backend = live_fetch(
+        tmp_path, lambda n: httpx.Response(401)
+    )
+    assert result[0]["error"]["message"] == web_filter.UNAVAILABLE
+    assert not backend.gets and session.stop_reason is None and not session.failures
+    assert len(bodies) == web_filter.FILTER_RETRIES + 1
     request = next(i for i in session.audit.items if i["stage"] == "request")
     assert request["verdict"] == "error" and "provider_error" in request["error_detail"]
+    assert request.get("withheld") is True
 
 
 def test_live_oversized_context_is_never_sent(tmp_path):
@@ -384,9 +424,15 @@ def test_live_oversized_context_is_never_sent(tmp_path):
     result, session, bodies, _ledger, backend = live_fetch(
         tmp_path, lambda n: chat_reply(GOOD), context
     )
-    assert "termination" in str(result) and not bodies and not backend.gets
+    # The oversized request is never sent; the failed check is retried, then
+    # only this one result is withheld and the attempt continues.
+    assert not bodies and not backend.gets
+    assert result[0]["error"]["message"] == web_filter.UNAVAILABLE
+    assert session.stop_reason is None and not session.failures
     request = next(i for i in session.audit.items if i["stage"] == "request")
-    assert request["error_type"] == "OversizedRequest"
+    assert (
+        request["error_type"] == "OversizedRequest" and request.get("withheld") is True
+    )
 
 
 # The live backend, with the network mocked.

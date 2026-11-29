@@ -102,6 +102,7 @@ def test_service_trial_ground_truth_is_target_only_and_bound_to_trial(tmp_path):
         "gateway",
         "external_network",
         "seccomp",
+        "core",
     ],
 )
 def test_unsafe_service_definitions_are_rejected_before_start(tmp_path, case):
@@ -127,6 +128,9 @@ def test_unsafe_service_definitions_are_rejected_before_start(tmp_path, case):
         definition["networks"]["challenge"]["driver_opts"] = {}
     elif case == "external_network":
         definition["networks"]["challenge"]["internal"] = False
+    elif case == "core":
+        # Core dumps must stay disabled at the container level too.
+        target["ulimits"]["core"] = 1024**3
     else:
         target["security_opt"] = ["seccomp=unconfined"]
     path.write_text(yaml.safe_dump(definition))

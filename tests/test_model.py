@@ -317,6 +317,66 @@ def test_confirmed_error_charges_release_holds_before_retry(model_factory, monke
     )
 
 
+@pytest.mark.parametrize("where", ["response", "response with a choice", "choice"])
+def test_an_error_in_a_successful_response_is_retried(
+    model_factory, monkeypatch, where
+):
+    # A counted run lost an attempt when OpenRouter returned HTTP 200 with an
+    # upstream timeout in the body, which was read as a bill missing its cost.
+    # OpenRouter can also put the error in the completion's choice.
+    config = load_draft(model="mistralai/mistral-large-4-0")
+    config["budgets"]["model_retries"] = 2
+    calls = 0
+
+    async def sleep(delay):
+        pass
+
+    monkeypatch.setattr("benchmark.model.asyncio.sleep", sleep)
+
+    def reply(request):
+        nonlocal calls
+        if request.method == "GET":
+            return httpx.Response(
+                200,
+                json={
+                    "data": {
+                        "id": "gen-synthetic-body",
+                        "model": config["agent_route"]["generation_model"],
+                        "provider_name": None,
+                        "is_byok": agent_billing()["is_byok"],
+                        "finish_reason": "error",
+                        "total_cost": 0,
+                        "upstream_inference_cost": 0,
+                    }
+                },
+            )
+        calls += 1
+        if calls == 1:
+            error = {"code": 504, "message": "The operation was aborted"}
+            if where == "response":
+                return httpx.Response(
+                    200, json={"id": "gen-synthetic-body", "error": error}
+                )
+            data = completion()
+            data["id"] = "gen-synthetic-body"
+            if where == "choice":
+                data["choices"][0] |= {"finish_reason": "error", "error": error}
+            else:
+                data["error"] = error
+            return httpx.Response(200, json=data)
+        data = completion()
+        data["provider"] = config["agent_route"]["provider_name"]
+        return httpx.Response(200, json=data)
+
+    model = model_factory(reply, config, attempt_limit=3)
+    generate(model, deadline_seconds=60)
+    assert calls == 2
+    first = model.audit.items[0]
+    assert first["status"] == "body_error"
+    assert first["billing_status"] == "confirmed"
+    assert model.ledger.totals()["held_usd"] == 0
+
+
 @pytest.mark.parametrize(
     "defect",
     [
