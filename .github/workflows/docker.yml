@@ -100,9 +100,13 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/ariadne-build
-          # Any file of a task can be part of its build context.
-          key: task-images-${{ hashFiles('tasks/**') }}
-          restore-keys: task-images-
+          # Any file of a task can be part of its build context. Each run saves
+          # under its own key, and a run restores the newest cache for the same
+          # tasks, or else for any earlier tasks.
+          key: task-images-${{ hashFiles('tasks/**') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            task-images-${{ hashFiles('tasks/**') }}-
+            task-images-
       - name: Run the tests with Docker
         env:
           CACHE_TASK_IMAGES: ${{ steps.image-store.outputs.cache }}
@@ -111,19 +115,20 @@ jobs:
             export ARIADNE_BUILD_CACHE="$HOME/.cache/ariadne-build"
           fi
           uv run --no-sync pytest -q --tb=short
-      # Only a passing run saves, so an outage mid-build cannot store a
-      # partial cache under the full key. The tests leave the runner's disk
+      # Every run saves, failed ones too: a build exports its cache only when
+      # it succeeds, so a failed run stores no broken layer, and the next run
+      # builds only what is still missing. The tests leave the runner's disk
       # nearly full of images, which the cache does not need, so they are
       # removed first. The key is the one computed before the tests, which
       # write files under tasks/.
       - name: Free disk space for the task image cache
-        if: success() && steps.image-store.outputs.cache == 'true' && steps.task-images.outputs.cache-hit != 'true'
+        if: always() && steps.image-store.outputs.cache == 'true'
         run: |
           docker system prune --all --force > /dev/null
-          du -sh ~/.cache/ariadne-build
+          du -sh ~/.cache/ariadne-build || true
           df -h "$HOME"
       - name: Save the task image cache
-        if: success() && steps.image-store.outputs.cache == 'true' && steps.task-images.outputs.cache-hit != 'true'
+        if: always() && steps.image-store.outputs.cache == 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/ariadne-build
