@@ -383,9 +383,10 @@ class AriadneDockerEnvironment(DockerEnvironment):
         CI run that builds the task. The workflow (.github/workflows/docker.yml)
         sets ARIADNE_BUILD_CACHE to a directory it restores and saves, and each
         service the task's compose file builds gets its own cache there. The
-        main image Harbor builds on top of the local sandbox image is left out,
-        since its cache would hold that large image again. Without the
-        variable, as on the benchmark VM, images build as before.
+        main service is left out, whoever builds it: it sits on the local
+        sandbox image, so its cache would hold that multi-gigabyte image again
+        for every task. Without the variable, as on the benchmark VM, images
+        build as before.
         """
         root = os.environ.get("ARIADNE_BUILD_CACHE")
         if not root:
@@ -399,7 +400,7 @@ class AriadneDockerEnvironment(DockerEnvironment):
         caches = {
             name: directory / name
             for name, service in services.items()
-            if "build" in service
+            if "build" in service and name != "main"
         }
         if not caches:
             return None
