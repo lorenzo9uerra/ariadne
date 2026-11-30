@@ -3,9 +3,16 @@ name: Docker tests
 # The tests that build the sandbox image and start real containers, on the
 # Docker versions pinned for the benchmark VM. They take much longer than the
 # default checks, so they run on request and on pull requests that change the
-# harness, the sandbox or the tasks.
+# harness, the sandbox or the tasks. They also run on main when the task
+# environments change, because only a cache saved on main is shared with every
+# pull request.
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/docker.yml"
+      - "tasks/**"
   pull_request:
     paths:
       - ".github/workflows/docker.yml"
@@ -74,5 +81,41 @@ jobs:
         run: |
           uv python install
           uv sync --locked
+      # Task images install packages from dated outside archives, so their
+      # layers are cached between runs and an outage there cannot fail an
+      # unrelated change. Exporting a build cache with Docker's default builder
+      # needs the containerd image store, which Docker 29 uses on a fresh
+      # install such as the benchmark VM. Without it, images build uncached.
+      - name: Check that task images can be cached
+        id: image-store
+        run: |
+          if [ "$(docker info --format '{{.Driver}}')" = overlayfs ]; then
+            echo "cache=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::No containerd image store, so task images build without a cache"
+          fi
+      - name: Restore the task image cache
+        id: task-images
+        if: steps.image-store.outputs.cache == 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ariadne-build
+          # Any file of a task can be part of its build context.
+          key: task-images-${{ hashFiles('tasks/**') }}
+          restore-keys: task-images-
       - name: Run the tests with Docker
-        run: uv run --no-sync pytest -q --tb=short
+        env:
+          CACHE_TASK_IMAGES: ${{ steps.image-store.outputs.cache }}
+        run: |
+          if [ "$CACHE_TASK_IMAGES" = true ]; then
+            export ARIADNE_BUILD_CACHE="$HOME/.cache/ariadne-build"
+          fi
+          uv run --no-sync pytest -q --tb=short
+      # Only a passing run saves, so an outage mid-build cannot store a
+      # partial cache under the full key.
+      - name: Save the task image cache
+        if: success() && steps.image-store.outputs.cache == 'true' && steps.task-images.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ariadne-build
+          key: task-images-${{ hashFiles('tasks/**') }}
