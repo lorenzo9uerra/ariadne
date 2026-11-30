@@ -6,6 +6,7 @@ it as summary.json. Harbor's own result files are read and hash-checked, never
 changed. The review vocabulary lives here too, because every later step uses it.
 """
 
+import hashlib
 import json
 import math
 import re
@@ -426,7 +427,25 @@ def review_blockers(findings: list[str], triage: dict | None = None) -> list[str
     ]
 
 
-def automatic_review(events: list[dict]) -> dict:
+def human_sample(accepted: set[str], seed: int, fraction: float) -> list[str]:
+    """The automatically counted attempts a person may audit (protocol section 10).
+
+    Each attempt draws a fixed number from the experiment's seed and its own id,
+    and those below the fraction are sampled. An attempt's place in the sample
+    therefore never depends on which attempts were reviewed in the same run, or
+    on an interrupted run. When no attempt is drawn, the one with the lowest
+    number is, so a sample is never empty.
+    """
+    draws = {
+        attempt: int(hashlib.sha256(f"{seed}:{attempt}".encode()).hexdigest(), 16)
+        / 2**256
+        for attempt in accepted
+    }
+    sample = sorted(attempt for attempt, draw in draws.items() if draw < fraction)
+    return sample or ([min(draws, key=draws.__getitem__)] if draws else [])
+
+
+def automatic_review(events: list[dict], plan: dict) -> dict:
     """What automatic review left for humans, and how often humans overturned it."""
     automatic = list(
         {
@@ -441,7 +460,17 @@ def automatic_review(events: list[dict]) -> dict:
         if event["event"] == "review" and event["reviewer"] != "autoreview"
     }
     decided = {event["attempt"] for event in events if event["event"] == "review"}
-    sample = sorted(event["attempt"] for event in automatic if event["human_sample"])
+    accepted = {
+        event["attempt"]
+        for event in events
+        if event["event"] == "review"
+        and event["reviewer"] == "autoreview"
+        and event["disposition"] == "counted"
+    }
+    triage = plan["settings"].get("triage", {})
+    sample = human_sample(
+        accepted, plan["seed"], float(triage.get("sample_fraction", 0))
+    )
     checked = [attempt for attempt in sample if attempt in human]
     return {
         "backend_failed": sorted(
@@ -595,7 +624,7 @@ def summarize(folder: Path) -> dict:
                 row["reflection_results"] > 0 for row in rows
             ),
         },
-        "automatic_review": automatic_review(events),
+        "automatic_review": automatic_review(events, plan),
     }
     return summary
 
