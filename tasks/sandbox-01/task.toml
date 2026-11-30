@@ -27,7 +27,7 @@ service_compose = "service/compose.yaml"
 service_port = 3000
 instruction_sha256 = "96b5cd23d65850a23d312ec5287e961a048cc5878158bf296b1f1ce1cf29d182"
 [metadata.ariadne.service_sha256]
-"service/Dockerfile" = "c5499032d2fd54c68b056c911cf6832e4da9331c2901c6d6c8ddf73cde5e3b73"
+"service/Dockerfile" = "5f0313b21728e4383a5aee75ba92076412e1869fb5f6543fb813c8948017d8ab"
 "service/compose.yaml" = "4f0e5a62286358d77845a48b8b4f9be50e386e1b66409819c176f486f8f12c72"
 "service/entrypoint.sh" = "3e8c8bbddfb0abacf63727e22b2aef2d4bb34de5d0683bdce5bf342ea2d4b4bf"
 
