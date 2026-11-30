@@ -2,14 +2,12 @@
 a finished job's evidence. The command line is in benchmark/__main__.py."""
 
 import copy
-import fcntl
 import json
 import logging
 import secrets
 import subprocess
 import time
 from collections.abc import Callable
-from contextlib import contextmanager
 from datetime import datetime, timezone
 from itertools import takewhile
 from pathlib import Path
@@ -30,6 +28,7 @@ from benchmark.decoys import plan_variant
 from benchmark.oracle import redact
 from benchmark.records import (
     digest,
+    exclusive,
     fingerprint,
     implementation,
     journal,
@@ -284,19 +283,6 @@ def job_config(
         allowed = limits["elapsed_seconds"] + limits["provider_wait_seconds"]
         data["agents"] = [{**agent, "override_timeout_sec": allowed + 5}]
     return JobConfig.model_validate(data)
-
-
-@contextmanager
-def replacement_lock(folder: Path):
-    with (folder / "private/replacement.lock").open("a") as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError as error:
-            raise ValueError("Another replacement is running") from error
-        try:
-            yield
-        finally:
-            fcntl.flock(lock, fcntl.LOCK_UN)
 
 
 def create_plan(
@@ -778,7 +764,7 @@ async def run_experiment(
 
 async def replace_attempt(folder: Path, planned_job: str, slot: int) -> None:
     # One lock, across processes, from recording the replacement until it has run.
-    with replacement_lock(folder):
+    with exclusive(folder, "replacement"):
         await _replace_attempt(folder, planned_job, slot)
 
 

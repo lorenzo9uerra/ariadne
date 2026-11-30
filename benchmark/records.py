@@ -91,6 +91,21 @@ def read_events(folder: Path) -> list[dict]:
 
 
 @contextmanager
+def exclusive(folder: Path, work: str):
+    """Hold the experiment's lock for one kind of work, such as replacement or
+    automatic review; a second run of the same work fails at once."""
+    with (folder / f"private/{work}.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise ValueError(f"Another {work} is running") from error
+        try:
+            yield
+        finally:
+            fcntl.flock(lock, fcntl.LOCK_UN)
+
+
+@contextmanager
 def journal(folder: Path):
     """Lock the event journal; yield its events and a function that appends one."""
     path = folder / "private/events.jsonl"
