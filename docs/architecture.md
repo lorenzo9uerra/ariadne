@@ -142,8 +142,10 @@ used to select it. [Classifier selection](classifier_selection.md)
 hashes of every input in a plan, then starts one Harbor job with three fresh
 trials of each task. Harbor's trial hooks record each attempt in the journal.
 If a trial's isolation checks failed or its cleanup was not recorded, the
-job stops before the next trial starts, while other problems are flagged for
-review and the job continues. Ariadne refuses to continue if a frozen input
+job stops before the next trial starts. It also stops when the two latest finished
+attempts, across the experiment's jobs, were both ended by the inference API,
+since the provider is then likely down.
+Other problems are flagged for review and the job continues. Ariadne refuses to continue if a frozen input
 changes, and Harbor's automatic retries are disabled, because a retried trial
 would replace the failed one's records.
 
