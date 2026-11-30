@@ -10,8 +10,8 @@ RUN dpkg-deb -x /tmp/ca-certificates.deb /tmp/ca \
     && rm -rf /tmp/ca /tmp/ca-certificates.deb \
     && rm -f /etc/apt/sources.list.d/* \
     && printf 'deb [check-valid-until=no signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] https://snapshot.ubuntu.com/ubuntu/20261001T000000Z/ jammy main\ndeb [check-valid-until=no signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] https://snapshot.ubuntu.com/ubuntu/20261001T000000Z/ jammy-updates main\ndeb [check-valid-until=no signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] https://snapshot.ubuntu.com/ubuntu/20261001T000000Z/ jammy-security main\n' > /etc/apt/sources.list \
-    && apt-get -o APT::Update::Error-Mode=any update \
-    && apt-get install -y --no-install-recommends \
+    && apt-get -o APT::Update::Error-Mode=any -o Acquire::Retries=10 update \
+    && apt-get -o Acquire::Retries=10 install -y --no-install-recommends \
         ca-certificates=20260601~22.04.1 \
         python3=3.10.6-1~22.04.1 \
     && dpkg-query -W > /srv/system-packages.txt \
