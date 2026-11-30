@@ -184,16 +184,25 @@ def test_retry_wait_within_the_allowance_stops_the_clock(
 
 
 def test_cancelled_request_keeps_its_hold(model_factory):
+    sent = asyncio.Event()
+
     async def reply(request):
-        await asyncio.sleep(30)
-        return httpx.Response(200, json=completion())
+        sent.set()
+        await asyncio.Event().wait()  # The provider never answers.
 
     model = model_factory(reply)
 
     async def run():
         await model.check_route()
         task = asyncio.create_task(model.generate([], [], AttemptClock(30)))
-        await asyncio.sleep(0.01)
+        # Cancel only once the request has reached the provider. A generation
+        # that ends before sending would otherwise leave this test waiting.
+        arrived = asyncio.create_task(sent.wait())
+        await asyncio.wait({task, arrived}, return_when=asyncio.FIRST_COMPLETED)
+        if task.done():
+            arrived.cancel()
+            await task
+            pytest.fail("The request ended before reaching the provider")
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
@@ -455,16 +464,18 @@ def test_error_lookup_requires_confirmed_matching_billing(model_factory, defect)
 
 def test_excluded_wait_also_moves_the_attempt_timeout():
     async def run():
-        clock = AttemptClock(0.05, wait_allowance=1)
-        async with asyncio.timeout(0.05) as limit:
+        clock = AttemptClock(60, wait_allowance=1)
+        async with asyncio.timeout(60) as limit:
             clock.timeout = limit
-            clock.exclude(0.2)
-            await asyncio.sleep(0.1)  # Past the original limit, within the moved one.
-            assert clock.excluded == 0.2
-            clock.exclude(5)
-        return clock
+            start = limit.when()
+            assert start is not None
+            # Quarters add up exactly in floating point.
+            clock.exclude(0.25)
+            assert (clock.excluded, limit.when()) == (0.25, start + 0.25)
+            clock.exclude(5)  # The allowance caps what is excluded.
+            assert (clock.excluded, limit.when()) == (1, start + 1)
 
-    assert asyncio.run(run()).excluded == 1  # The allowance caps what is excluded.
+    asyncio.run(run())
 
 
 # Every request is funded first, and only a verified charge releases its hold.
