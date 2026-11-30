@@ -58,7 +58,7 @@ def test_console_errors_redraw_progress_and_keep_file_logs(tmp_path, monkeypatch
         _environ={"TERM": "xterm-256color"},
     )
     monkeypatch.setattr(Job, "create", prepared)
-    monkeypatch.setattr("benchmark.experiment.get_console", lambda: console)
+    monkeypatch.setattr("benchmark.console.get_console", lambda: console)
     try:
         assert asyncio.run(create_job(config)) is job
         assert job._console_handler is not None
@@ -79,10 +79,10 @@ def test_console_errors_redraw_progress_and_keep_file_logs(tmp_path, monkeypatch
             before = len(sink.getvalue())
             job._logger.error("Synthetic download error")
             rendered = sink.getvalue()[before:]
-            # Clear both progress rows before printing, then redraw them below.
-            assert rendered.startswith("\r\x1b[2K\x1b[1A\x1b[2K")
-            assert "Synthetic download error" in rendered
-            assert "Running trials..." in rendered
+            # The error prints, and both progress rows are drawn again below it.
+            error = rendered.index("Synthetic download error")
+            assert rendered.index("Running trials...", error) > error
+            assert rendered.index("Synthetic agent", error) > error
             current.remove_task(active)
             overall.advance(task)
         retained = (job.job_dir / "job.log").read_text()

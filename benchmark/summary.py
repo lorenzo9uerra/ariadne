@@ -572,13 +572,18 @@ def accounting(rows: list[dict], counted: list[dict]) -> dict:
     }
 
 
+def active_attempts(rows: list[dict]) -> dict[tuple[str, int], dict]:
+    """The current attempt in each (task, slot). Rows are in journal order, and
+    a replacement fills its slot, so the latest attempt in a slot is the one."""
+    return {(row["planned_job"], row["slot"]): row for row in rows}
+
+
 def summarize(folder: Path) -> dict:
     """The experiment's attempts, scores and spending, derived from its journal."""
     plan = read_plan(folder)
     events = read_events(folder)
     rows = attempt_rows(folder, plan, events)
-    # A replacement fills its slot; the latest attempt in a slot is the active one.
-    active = {(row["planned_job"], row["slot"]): row for row in rows}
+    active = active_attempts(rows)
     runs = [
         score_run(
             item,

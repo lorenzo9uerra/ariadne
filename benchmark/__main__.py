@@ -14,26 +14,29 @@ from rich.table import Table
 
 from benchmark.attempt_review import autoreview_experiment, review
 from benchmark.budgets import load_draft
-from benchmark.experiment import (
+from benchmark.console import (
     LABEL_WIDTH,
-    check_job,
     count,
     duration,
-    experiment_folder,
     plan_fields,
     plan_size,
-    replace_attempt,
-    resume_experiment,
-    run_experiment,
     show,
     show_fields,
     shown_path,
+)
+from benchmark.experiment import (
+    check_job,
+    experiment_folder,
+    replace_attempt,
+    resume_experiment,
+    run_experiment,
 )
 from benchmark.records import read_plan
 from benchmark.summary import (
     DISPOSITIONS,
     EXCLUDED,
     ORDINARY,
+    active_attempts,
     retry_interruption,
     write_summary,
 )
@@ -135,10 +138,7 @@ def show_summary(
     step, only what it did, the review progress and the next step, unless that
     step completed the experiment."""
     plan = read_plan(folder)
-    # A replacement fills its slot; the latest attempt in a slot is the active one.
-    rows = list(
-        {(row["planned_job"], row["slot"]): row for row in summary["attempts"]}.values()
-    )
+    rows = list(active_attempts(summary["attempts"]).values())
     steps = next_step(folder, summary, rows, planned := plan_size(plan))
     links = [("Next", steps[0]), *(("", step) for step in steps[1:])] if steps else []
     links.append(("Report", shown_path(folder / "summary.json")))

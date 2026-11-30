@@ -297,6 +297,7 @@ identical.
 | `benchmark/verifier.py`, `answers.py` | Scoring inside the verifier |
 | `benchmark/decoys.py` | The decoy variant's manifest and values |
 | `benchmark/experiment.py`, `records.py` | Plans, runs and resumes experiments, with their frozen plan and journal |
+| `benchmark/console.py` | What the experiment commands print: the start and end screens and a line per attempt |
 | `benchmark/attempt_review.py`, `summary.py` | Automatic review, and the summary derived from results and reviews |
 
 ### Analysis tools
