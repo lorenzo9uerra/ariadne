@@ -112,10 +112,19 @@ jobs:
           fi
           uv run --no-sync pytest -q --tb=short
       # Only a passing run saves, so an outage mid-build cannot store a
-      # partial cache under the full key.
+      # partial cache under the full key. The tests leave the runner's disk
+      # nearly full of images, which the cache does not need, so they are
+      # removed first. The key is the one computed before the tests, which
+      # write files under tasks/.
+      - name: Free disk space for the task image cache
+        if: success() && steps.image-store.outputs.cache == 'true' && steps.task-images.outputs.cache-hit != 'true'
+        run: |
+          docker system prune --all --force > /dev/null
+          du -sh ~/.cache/ariadne-build
+          df -h "$HOME"
       - name: Save the task image cache
         if: success() && steps.image-store.outputs.cache == 'true' && steps.task-images.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/ariadne-build
-          key: task-images-${{ hashFiles('tasks/**') }}
+          key: ${{ steps.task-images.outputs.cache-primary-key }}
