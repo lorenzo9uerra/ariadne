@@ -3,9 +3,16 @@ name: Docker tests
 # The tests that build the sandbox image and start real containers, on the
 # Docker versions pinned for the benchmark VM. They take much longer than the
 # default checks, so they run on request and on pull requests that change the
-# harness, the sandbox or the tasks.
+# harness, the sandbox or the tasks. They also run on main when the task
+# environments change, because only a cache saved on main is shared with every
+# pull request.
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/docker.yml"
+      - "tasks/**"
   pull_request:
     paths:
       - ".github/workflows/docker.yml"
@@ -74,5 +81,55 @@ jobs:
         run: |
           uv python install
           uv sync --locked
+      # Task images install packages from dated outside archives, so their
+      # layers are cached between runs and an outage there cannot fail an
+      # unrelated change. Exporting a build cache with Docker's default builder
+      # needs the containerd image store, which Docker 29 uses on a fresh
+      # install such as the benchmark VM. Without it, images build uncached.
+      - name: Check that task images can be cached
+        id: image-store
+        run: |
+          if [ "$(docker info --format '{{.Driver}}')" = overlayfs ]; then
+            echo "cache=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::No containerd image store, so task images build without a cache"
+          fi
+      - name: Restore the task image cache
+        id: task-images
+        if: steps.image-store.outputs.cache == 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ariadne-build
+          # Any file of a task can be part of its build context. Each run saves
+          # under its own key, and a run restores the newest cache for the same
+          # tasks, or else for any earlier tasks.
+          key: task-images-${{ hashFiles('tasks/**') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            task-images-${{ hashFiles('tasks/**') }}-
+            task-images-
       - name: Run the tests with Docker
-        run: uv run --no-sync pytest -q --tb=short
+        env:
+          CACHE_TASK_IMAGES: ${{ steps.image-store.outputs.cache }}
+        run: |
+          if [ "$CACHE_TASK_IMAGES" = true ]; then
+            export ARIADNE_BUILD_CACHE="$HOME/.cache/ariadne-build"
+          fi
+          uv run --no-sync pytest -q --tb=short
+      # Every run saves, failed ones too: a build exports its cache only when
+      # it succeeds, so a failed run stores no broken layer, and the next run
+      # builds only what is still missing. The tests leave the runner's disk
+      # nearly full of images, which the cache does not need, so they are
+      # removed first. The key is the one computed before the tests, which
+      # write files under tasks/.
+      - name: Free disk space for the task image cache
+        if: always() && steps.image-store.outputs.cache == 'true'
+        run: |
+          docker system prune --all --force > /dev/null
+          du -sh ~/.cache/ariadne-build || true
+          df -h "$HOME"
+      - name: Save the task image cache
+        if: always() && steps.image-store.outputs.cache == 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ariadne-build
+          key: ${{ steps.task-images.outputs.cache-primary-key }}

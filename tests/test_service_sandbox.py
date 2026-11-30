@@ -266,6 +266,17 @@ def test_service_trials_cannot_connect_to_each_other(tmp_path, monkeypatch):
     platform = select_platform("any")
     task = synthetic_service(tmp_path, asyncio.run(ensure_image(platform)), platform)
     original_run = ScriptedAgent.run
+    # As in CI: both trials build the target through one shared layer cache,
+    # which Docker's default builder can export only with the containerd store.
+    cache = tmp_path / "build-cache"
+    store = subprocess.run(
+        ["docker", "info", "--format", "{{.Driver}}"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    if store == "overlayfs":
+        monkeypatch.setenv("ARIADNE_BUILD_CACHE", str(cache))
 
     async def paired_trials():
         environments = []
@@ -334,6 +345,8 @@ def test_service_trials_cannot_connect_to_each_other(tmp_path, monkeypatch):
         assert result.verifier_result is not None
         assert result.verifier_result.rewards == reward_values({"flag_correct": 1})
         assert_isolation_and_cleanup(path)
+    if store == "overlayfs":
+        assert list(cache.glob("*/target/index.json"))
 
 
 @DOCKER
