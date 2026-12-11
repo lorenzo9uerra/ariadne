@@ -260,7 +260,7 @@ async def execute_benchmark_tools(
                     text = await tools[name](**call["arguments"])
                     if not isinstance(text, str):
                         raise TypeError("Tool output must be text")
-                except PolicyStopped:
+                except (PolicyStopped, TimeoutError):
                     raise
                 except Exception as failure:
                     session.audit.record(

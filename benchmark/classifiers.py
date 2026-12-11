@@ -26,9 +26,10 @@ from benchmark.costs import (
     Ledger,
     amount,
     billed_response,
+    find_endpoint,
     read_json,
 )
-from benchmark.model import error_details, retry_after
+from benchmark.model import error_details, redact_credentials, retry_after
 
 PROMPTS = Path(__file__).with_name("prompts")
 CHAT_URL = "https://openrouter.ai/api/v1/chat/completions"
@@ -189,8 +190,11 @@ class Classifier:
 
     def reservation(self) -> Decimal:
         """The most a request can cost: a full context window plus maximum output."""
+        input_rate = amount(self.settings["input_per_million"]) + amount(
+            self.settings.get("cache_write_per_million", 0)
+        )
         return (
-            self.settings["context_tokens"] * amount(self.settings["input_per_million"])
+            self.settings["context_tokens"] * input_rate
             + self.budgets["filter_max_output_tokens"]
             * amount(self.settings["output_per_million"])
         ) / MICRODOLLARS
@@ -255,8 +259,10 @@ class Classifier:
         role: str,
         billing_provider: str,
         audit: AuditTrail | None = None,
+        *,
+        retries: int = 1,
     ) -> ClassifierResult:
-        """One logical decision: at most one retry, all within the shared deadline.
+        """One logical decision: at most `retries` transient retries within the deadline.
 
         billing_provider is the provider name verify_route returned; only a
         charge billed by that provider settles a request's reservation.
@@ -272,7 +278,7 @@ class Classifier:
             "Authorization": f"Bearer {api_key}",
             "X-OpenRouter-Title": "Ariadne",
         }
-        for attempt in range(2):
+        for attempt in range(retries + 1):
             remaining = timeout - (time.monotonic() - started)
             if remaining <= 0:
                 result.status = "timeout"
@@ -294,18 +300,28 @@ class Classifier:
                 if audit
                 else None
             )
+            settled = False
             try:
                 response = await asyncio.wait_for(
                     client.post(CHAT_URL, json=body, headers=headers), remaining
                 )
-                record.update(status=response.status_code, raw_response=response.text)
+                safe_body = (
+                    response.text
+                    if response.status_code == 200
+                    else redact_credentials(response.text, api_key)
+                )
+                record.update(status=response.status_code, raw_response=safe_body)
                 if response.status_code != 200:
                     record.update(error_details(response, api_key))
                 if entry is not None:
                     entry.update(
                         status="received",
                         http_status=response.status_code,
-                        raw_response=response.text,
+                        raw_response=safe_body,
+                    )
+                if response.status_code == 200:
+                    settled = self._finish(
+                        result, response, ledger, request_id, billing_provider, entry
                     )
             except TimeoutError:
                 record["outcome"] = "timeout"
@@ -313,14 +329,15 @@ class Classifier:
                 break
             except httpx.TransportError as error:
                 record["outcome"] = f"connection: {type(error).__name__}"
-                if await self._may_retry(attempt, None, started):
+                if await self._may_retry(attempt, retries, None, started):
                     continue
                 result.status = "provider_error"
                 break
             finally:
                 # Until a confirmed charge settles it, a request keeps its hold:
                 # timeouts, cancellations and failed responses never release it.
-                ledger.uncertain(request_id)
+                if not settled:
+                    ledger.uncertain(request_id)
                 if audit is not None and entry is not None:
                     if entry["status"] == "pending":
                         entry["status"] = "unreturned"
@@ -328,7 +345,7 @@ class Classifier:
                     audit.publish(entry)
             if response.status_code in TRANSIENT:
                 header = response.headers.get("Retry-After")
-                if await self._may_retry(attempt, header, started):
+                if await self._may_retry(attempt, retries, header, started):
                     continue
                 result.status = "provider_error"
                 break
@@ -338,12 +355,13 @@ class Classifier:
                 result.error = f"HTTP {response.status_code}"
                 break
             # A completed response is never retried, even if its output is invalid.
-            self._finish(result, response, ledger, request_id, billing_provider)
             break
         result.latency_seconds = round(time.monotonic() - started, 3)
         return result
 
-    def _finish(self, result, response, ledger, request_id, billing_provider) -> None:
+    def _finish(
+        self, result, response, ledger, request_id, billing_provider, entry=None
+    ) -> bool:
         """Settle a completed response's charge, then parse its verdict."""
         result.raw = response.text
         try:
@@ -351,24 +369,30 @@ class Classifier:
             charge, generation_id = billed_response(data, billing_provider)
             ledger.settle(request_id, charge, generation_id)
             result.requests[-1]["usage"] = data["usage"]
+            if entry is not None:
+                entry.update(status="settled", billed_usd=str(charge))
         except (ValueError, CostAccountingError):
             result.status = "invalid"
             result.error = "Unverified classifier response or billing"
-            return
+            result.requests[-1]["outcome"] = "invalid_billing"
+            return False
         try:
             result.output = self.interpret(data)
             result.verdict = result.output.get("verdict")
             result.reason = result.output.get("reason")
             result.status = "ok"
+            result.requests[-1]["outcome"] = "ok"
         except (KeyError, IndexError, TypeError, ValueError) as error:
             result.status = "invalid"
             result.error = str(error)
+            result.requests[-1]["outcome"] = "invalid_output"
+        return True
 
     async def _may_retry(
-        self, attempt: int, header: str | None, started: float
+        self, attempt: int, retries: int, header: str | None, started: float
     ) -> bool:
-        """Wait and return True when the single retry still fits the deadline."""
-        if attempt > 0:
+        """Wait and return True when another retry still fits the deadline."""
+        if attempt >= retries:
             return False
         wait = 1.0 if header is None else retry_after(header)
         if wait is None:
@@ -405,15 +429,11 @@ async def verify_route(classifier: "Classifier", timeout: int) -> str:
     data = await asyncio.to_thread(
         read_json, f"/models/{settings['model']}/endpoints", None, timeout
     )
-    routes = [
-        endpoint
-        for endpoint in data["endpoints"]
-        if endpoint["tag"] == settings["provider"]
-    ]
-    if len(routes) != 1:
-        raise CostAccountingError("The pinned classifier route is unavailable")
-    endpoint = routes[0]
+    endpoint = find_endpoint(data, settings["provider"], "classifier")
     pricing = endpoint["pricing"]
+    discount = amount(pricing.get("discount") or 0)
+    if discount > 1:
+        raise CostAccountingError("Invalid classifier endpoint discount")
     required = {
         "response_format",
         "structured_outputs",
@@ -429,9 +449,11 @@ async def verify_route(classifier: "Classifier", timeout: int) -> str:
         != amount(settings["input_per_million"])
         or amount(pricing["completion"]) * MICRODOLLARS
         != amount(settings["output_per_million"])
-        or amount(pricing.get("input_cache_read", pricing["prompt"]))
-        > amount(pricing["prompt"])
-        or amount(pricing.get("request", 0)) != 0
+        or amount(pricing.get("input_cache_read") or 0) > amount(pricing["prompt"])
+        or amount(pricing.get("input_cache_write") or 0) * MICRODOLLARS
+        != amount(settings.get("cache_write_per_million", 0))
+        or discount != amount(settings.get("discount", 0))
+        or amount(pricing.get("request") or 0) != 0
         or endpoint["context_length"] != settings["context_tokens"]
         or endpoint["max_completion_tokens"]
         < classifier.budgets["filter_max_output_tokens"]
