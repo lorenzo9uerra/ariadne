@@ -39,16 +39,18 @@ from benchmark.records import (
     fingerprint,
     implementation,
     journal,
+    read_events,
     read_plan,
     verify_inputs,
 )
 from benchmark.summary import (
     EXCLUDED,
-    ORDINARY,
+    INFERENCE_REVIEWER,
     active_attempts,
     inference_failure,
+    is_interrupted,
+    isolation_records,
     result_fields,
-    retry_interruption,
     summarize,
     write_summary,
 )
@@ -57,7 +59,6 @@ from benchmark.tasks import ROOT, Package, load_package, reviewer_context
 # Attempts in a row that the inference API may end before the job stops, so an
 # outage does not use up the remaining attempts.
 INFERENCE_FAILURE_LIMIT = 2
-INFERENCE_REVIEWER = "experiment"
 
 
 def inference_streak(events: list[dict]) -> int:
@@ -319,7 +320,7 @@ async def execute_job(
             # The inference API's failure is not the agent's, so once the
             # attempt's evidence passes, it is recorded for replacement, and
             # the job stops during an outage.
-            row["recorded"] = inference_failure(row)
+            row["recorded"] = inference_failure(row, folder)
             check_result(row, remaining=remaining)
             if row["recorded"]:
                 review(
@@ -327,11 +328,12 @@ async def execute_job(
                     row["attempt"],
                     "external_failure",
                     reviewer=INFERENCE_REVIEWER,
-                    evidence=[str(Path(row["path"]).parent / "private/audit.jsonl")],
+                    evidence=[
+                        str((folder / row["path"]).parent / "private/audit.jsonl")
+                    ],
                     note="The inference API ended the attempt.",
                 )
-                with journal(folder) as (events, _):
-                    streak = inference_streak(events)
+                streak = inference_streak(read_events(folder))
                 if streak >= INFERENCE_FAILURE_LIMIT:
                     raise RuntimeError(
                         f"The inference API ended {streak} attempts in a row; "
@@ -388,9 +390,7 @@ def open_slots(rows: dict, item: dict) -> list[tuple[int, dict | None]]:
         usable = (
             row is not None
             and (row.get("review") or {}).get("disposition") not in EXCLUDED
-            and row["exception_type"] is None
-            and row["stop_reason"] in ORDINARY
-            and not retry_interruption(row)
+            and not is_interrupted(row)
         )
         if not usable:
             result.append((slot, row))
@@ -399,11 +399,7 @@ def open_slots(rows: dict, item: dict) -> list[tuple[int, dict | None]]:
 
 def isolation_evidence(trial: Path) -> list[dict]:
     """The trial's two isolation records, once every check passed and cleanup ran."""
-    evidence = [json.loads(p.read_text()) for p in trial.glob("security-*.json")]
-    passed = all(
-        e.get("checks") and all(e["checks"].values()) and e.get("cleanup_requested")
-        for e in evidence
-    )
+    evidence, passed = isolation_records(trial)
     if len(evidence) != 2 or not passed:
         message = f"Isolation or cleanup evidence failed; inspect {trial.name}"
         # A trial that failed in the agent leaves no verifier record. Its own
@@ -513,11 +509,10 @@ def unfinished_jobs(events: list[dict]) -> bool:
 
 def no_active_jobs(experiments: Path) -> None:
     for folder in experiments.glob("experiment-*"):
-        with journal(folder) as (events, _):
-            if unfinished_jobs(events):
-                raise RuntimeError(
-                    f"Running or unfinished job recorded in {folder}; inspect it first"
-                )
+        if folder.is_dir() and unfinished_jobs(read_events(folder)):
+            raise RuntimeError(
+                f"Running or unfinished job recorded in {folder}; inspect it first"
+            )
 
 
 async def resume_experiment(folder: Path, task=None) -> None:

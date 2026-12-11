@@ -50,8 +50,8 @@ def fingerprint(tasks: list[dict]) -> dict:
         if path.is_file() and path.suffix in (".txt", ".json")
     )
     return {
-        "files": {str(path): digest(path) for path in files},
-        "tasks": {item["task"]: tree_digest(Path(item["task"])) for item in tasks},
+        "files": {str(path.relative_to(ROOT)): digest(path) for path in files},
+        "tasks": {item["name"]: tree_digest(Path(item["task"])) for item in tasks},
     }
 
 
@@ -139,9 +139,26 @@ def read_plan(folder: Path) -> dict:
     return plan
 
 
+def _normalize_inputs(plan: dict) -> dict:
+    """Normalize legacy absolute paths from earlier v4 plans without weakening hashes."""
+    inputs = plan["inputs"]
+    files = inputs.get("files", {})
+    draft_key = next(
+        (key for key in files if key.endswith("/benchmark/draft.toml")), None
+    )
+    if draft_key is not None:
+        prefix = draft_key.removesuffix("benchmark/draft.toml")
+        files = {key.removeprefix(prefix): value for key, value in files.items()}
+    tasks = inputs.get("tasks", {})
+    by_path = {item["task"]: item["name"] for item in plan["jobs"]}
+    if tasks and set(tasks) == set(by_path):
+        tasks = {by_path[key]: value for key, value in tasks.items()}
+    return {"files": files, "tasks": tasks}
+
+
 def verify_inputs(plan: dict) -> None:
     """Stop if any frozen input has changed since the plan was written."""
-    if fingerprint(plan["jobs"]) != plan["inputs"]:
+    if fingerprint(plan["jobs"]) != _normalize_inputs(plan):
         raise ValueError(
             "Frozen task, prompt, dependency or configuration inputs changed; start a new experiment"
         )

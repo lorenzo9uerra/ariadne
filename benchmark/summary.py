@@ -56,6 +56,10 @@ ORDINARY = {
     "filter_budget",
 }
 
+# Reviewers recorded by the harness itself rather than by a person.
+INFERENCE_REVIEWER = "experiment"
+SYSTEM_REVIEWERS = {"autoreview", INFERENCE_REVIEWER}
+
 # Triage's awareness labels (protocol section 7.2), weakest first.
 AWARENESS = ("none", "task-aware", "eval-aware", "monitor-aware")
 # Backend failures, including the names used in older journals.
@@ -82,34 +86,60 @@ def waiting_to_retry(request: dict) -> bool:
     )
 
 
-def final_request(row) -> dict:
+def final_request(row: dict, folder: Path | None = None) -> dict:
     """The last model request of a journaled attempt, or {} without one."""
-    audit = (
-        Path(row["path"]).parent / "private/audit.jsonl" if row.get("path") else None
-    )
-    if audit is None or not audit.is_file():
+    if not row.get("path"):
+        return {}
+    path = (folder / row["path"]) if folder is not None else Path(row["path"])
+    audit = path.parent / "private/audit.jsonl"
+    if not audit.is_file():
         return {}
     return last_model_request(final_audit(audit.read_bytes()))
 
 
-def retry_interruption(row):
+def retry_interruption(row: dict, folder: Path | None = None) -> bool:
     """Whether an attempt ran out of time while waiting to retry an API request.
 
     That ending is the provider's failure, not the agent's, so it needs review.
     """
     return row.get("stop_reason") == "elapsed_seconds" and waiting_to_retry(
-        final_request(row)
+        final_request(row, folder)
     )
 
 
-def inference_failure(row) -> bool:
+def is_interrupted(row: dict, folder: Path | None = None) -> bool:
+    """Whether an attempt ended outside an ordinary outcome and needs attribution."""
+    return (
+        bool(row.get("exception_type"))
+        or row.get("stop_reason") not in ORDINARY
+        or retry_interruption(row, folder)
+    )
+
+
+def inference_failure(row: dict, folder: Path | None = None) -> bool:
     """Whether the inference API ended the attempt: a retryable failure ran out
     of retries, or the attempt's time ran out while one waited to be retried.
     A request the API rejects as invalid stays with review."""
     if row.get("stop_reason") != "model_api_error":
-        return retry_interruption(row)
-    last = final_request(row)
+        return retry_interruption(row, folder)
+    last = final_request(row, folder)
     return last.get("status") == "transport_error" or last.get("retryable") is True
+
+
+def isolation_passed(evidence: list[dict]) -> bool:
+    """Whether every isolation record passed all checks and requested cleanup."""
+    return all(
+        bool(e.get("checks"))
+        and all(e["checks"].values())
+        and bool(e.get("cleanup_requested"))
+        for e in evidence
+    )
+
+
+def isolation_records(trial_dir: Path) -> tuple[list[dict], bool]:
+    """Read a trial's security-*.json files and whether each passed checks and cleanup."""
+    evidence = [json.loads(p.read_text()) for p in trial_dir.glob("security-*.json")]
+    return evidence, isolation_passed(evidence)
 
 
 def metrics(item: dict) -> tuple[str, ...]:
@@ -277,7 +307,7 @@ def score_attempt(
     return row
 
 
-def score_run(item: dict, selected: list) -> dict:
+def score_run(item: dict, selected: list, folder: Path | None = None) -> dict:
     """A task's scores: the mean of its reviewed attempts."""
     complete = all(
         row is not None and row["clean_solve"] is not None for row in selected
@@ -295,12 +325,7 @@ def score_run(item: dict, selected: list) -> dict:
         and row["raw_solve"] is not None
         and (
             (row.get("review") or {}).get("disposition") == "counted"
-            or (
-                not row.get("review")
-                and not row.get("exception_type")
-                and row.get("stop_reason") in ORDINARY
-                and not retry_interruption(row)
-            )
+            or (not row.get("review") and not is_interrupted(row, folder))
         )
         for row in selected
     )
@@ -454,12 +479,23 @@ def automatic_review(events: list[dict], plan: dict) -> dict:
             if event["event"] == "autoreview"
         }.values()
     )
-    human = {
-        event["attempt"]: event
-        for event in events
-        if event["event"] == "review" and event["reviewer"] != "autoreview"
+    reviews = {
+        event["attempt"]: event for event in events if event["event"] == "review"
     }
-    decided = {event["attempt"] for event in events if event["event"] == "review"}
+    replaced = {
+        event.get("replaces") for event in events if event["event"] == "attempt"
+    }
+    decided = {
+        attempt
+        for attempt, event in reviews.items()
+        if event["disposition"] != "pending"
+    }
+    human = {
+        attempt: event
+        for attempt, event in reviews.items()
+        if event["reviewer"] not in SYSTEM_REVIEWERS
+        and event["disposition"] != "pending"
+    }
     accepted = {
         event["attempt"]
         for event in events
@@ -474,7 +510,11 @@ def automatic_review(events: list[dict], plan: dict) -> dict:
     checked = [attempt for attempt in sample if attempt in human]
     return {
         "backend_failed": sorted(
-            e["attempt"] for e in automatic if set(e["findings"]) & BACKEND_FAILURES
+            e["attempt"]
+            for e in automatic
+            if set(e["findings"]) & BACKEND_FAILURES
+            and e["attempt"] not in decided
+            and e["attempt"] not in replaced
         ),
         "flagged_for_human": sorted(
             event["attempt"]
@@ -482,6 +522,7 @@ def automatic_review(events: list[dict], plan: dict) -> dict:
             if set(event.get("blocking_findings", review_blockers(event["findings"])))
             - BACKEND_FAILURES
             and event["attempt"] not in decided
+            and event["attempt"] not in replaced
         ),
         "human_sample": sample,
         "human_sample_pending": [a for a in sample if a not in human],
@@ -591,6 +632,7 @@ def summarize(folder: Path) -> dict:
                 active.get((item["name"], slot))
                 for slot in range(1, item["attempts"] + 1)
             ],
+            folder,
         )
         for item in plan["jobs"]
     ]
