@@ -58,7 +58,7 @@ def test_console_errors_redraw_progress_and_keep_file_logs(tmp_path, monkeypatch
         _environ={"TERM": "xterm-256color"},
     )
     monkeypatch.setattr(Job, "create", prepared)
-    monkeypatch.setattr("benchmark.experiment.get_console", lambda: console)
+    monkeypatch.setattr("benchmark.console.get_console", lambda: console)
     try:
         assert asyncio.run(create_job(config)) is job
         assert job._console_handler is not None
