@@ -1,4 +1,5 @@
-"""Terminal output for Ariadne's experiment commands (printed above Harbor's progress)."""
+"""What the experiment commands print: the start and end screens and one line
+per finished attempt, printed through Rich above Harbor's progress display."""
 
 from pathlib import Path
 
@@ -28,11 +29,6 @@ ENDINGS = {
     "context_limit": "context full",
     "filter_budget": "filter budget",
 }
-
-# The label column's width, shared by every block of the start and end screens.
-LABEL_WIDTH = 10
-ATTEMPT_WIDTH = 15
-ATTEMPT_COLUMNS = f"  {'Result':<12}  {'Time':>7}  {'Time left':>9}  {'Attempt':<{ATTEMPT_WIDTH}}  Notes"
 
 
 def show(*parts, style: str | None = None, wrap: bool = False) -> None:
@@ -67,6 +63,10 @@ def shown_path(path: Path) -> str:
     )
 
 
+# The label column's width, shared by every block of the start and end screens.
+LABEL_WIDTH = 10
+
+
 def show_fields(title: str | None, rows: list[tuple[str, str]]) -> None:
     if title:
         show(Text(title, "bold"))
@@ -95,6 +95,10 @@ def plan_fields(plan: dict) -> list[tuple[str, str]]:
     if variant != "plain":
         rows.append(("Variant", variant))
     return rows
+
+
+ATTEMPT_WIDTH = 15
+ATTEMPT_COLUMNS = f"  {'Result':<12}  {'Time':>7}  {'Time left':>9}  {'Attempt':<{ATTEMPT_WIDTH}}  Notes"
 
 
 def show_attempt_header() -> None:

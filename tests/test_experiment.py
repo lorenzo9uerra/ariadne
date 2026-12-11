@@ -111,7 +111,7 @@ def test_decoy_variant_reports_its_own_scores(harness, tmp_path):
 
 @pytest.mark.parametrize("failed_slot", [1, 3])
 def test_native_batch_checks_each_result_before_starting_another(
-    harness, tmp_path, failed_slot
+    harness, tmp_path, monkeypatch, failed_slot
 ):
     package, settings, outcomes, configs = harness
     folder = tmp_path / "batch"
@@ -129,9 +129,8 @@ def test_native_batch_checks_each_result_before_starting_another(
         if row["slot"] == failed_slot:
             raise RuntimeError("Synthetic infrastructure interruption")
 
-    execution = experiment.execute_job(
-        folder, plan, plan["jobs"][:1], on_trial_result=check
-    )
+    monkeypatch.setattr(experiment, "check_result", check)
+    execution = experiment.execute_job(folder, plan, plan["jobs"][:1])
     with pytest.raises(RuntimeError, match="infrastructure interruption"):
         asyncio.run(execution)
     assert configs[0].n_attempts == 3
@@ -596,9 +595,7 @@ def test_cli_model_profile_reaches_the_frozen_experiment(
     "disposition,expected",
     [(None, 0), ("counted", 0), ("external_failure", 1), ("unattributed_failure", 1)],
 )
-def test_resume_respects_review_decisions_and_stopping_reasons(
-    disposition, expected, monkeypatch
-):
+def test_resume_respects_review_decisions_and_stopping_reasons(disposition, expected):
     row = {
         "exception_type": None,
         "stop_reason": "elapsed_seconds",
@@ -606,10 +603,10 @@ def test_resume_respects_review_decisions_and_stopping_reasons(
         "cost_usd": 0.01,
         "held_usd": 0,
     }
-    monkeypatch.setattr(experiment, "active", lambda folder: {("task", 1): row})
-    assert len(experiment.open_slots(Path("synthetic"), TASK)) == expected
+    rows = {("task", 1): row}
+    assert len(experiment.open_slots(rows, TASK)) == expected
     row["stop_reason"] = "filter_error"
-    assert len(experiment.open_slots(Path("synthetic"), TASK)) == (
+    assert len(experiment.open_slots(rows, TASK)) == (
         0 if disposition == "counted" else 1
     )
 
@@ -636,7 +633,7 @@ def test_resume_continues_with_pending_billing_without_repeating_trials(
     monkeypatch.setattr(experiment, "read_plan", lambda folder: stub_plan([item]))
     monkeypatch.setattr(experiment, "active", lambda folder: rows)
 
-    async def execute(folder, plan, items, *, slots=None, on_trial_result=None):
+    async def execute(folder, plan, items, *, slots=None):
         (item,) = items
         calls.append(slots)
         for assigned in slots or range(1, item["attempts"] + 1):
@@ -659,14 +656,15 @@ def test_resume_continues_with_pending_billing_without_repeating_trials(
                 "held_usd": 0.4,
             }
             rows[(item["name"], assigned)] = row
-            if on_trial_result:
-                on_trial_result(row)
+            # As execute_job() does for each finished trial.
+            experiment.check_result(row)
 
     monkeypatch.setattr(experiment, "execute_job", execute)
     monkeypatch.setattr(experiment, "write_summary", lambda folder: None)
     if partial:
         asyncio.run(execute(tmp_path, {}, [item], slots=[1]))
         calls.clear()
+        capsys.readouterr()  # Only what resume prints is checked below.
     asyncio.run(experiment.resume_experiment(tmp_path, "task"))
     # One native job for the open slots: the rest after a partial run, or all three.
     expected_calls = [[2, 3]] if partial else [[1, 2, 3]]
@@ -677,7 +675,7 @@ def test_resume_continues_with_pending_billing_without_repeating_trials(
     assert calls == expected_calls
 
 
-def test_resume_skips_completed_trial_with_missing_cost(monkeypatch):
+def test_resume_skips_completed_trial_with_missing_cost():
     row = {
         "exception_type": None,
         "stop_reason": "elapsed_seconds",
@@ -685,8 +683,7 @@ def test_resume_skips_completed_trial_with_missing_cost(monkeypatch):
         "cost_usd": None,
         "held_usd": None,
     }
-    monkeypatch.setattr(experiment, "active", lambda folder: {("task", 1): row})
-    assert experiment.open_slots(Path("synthetic"), TASK) == []
+    assert experiment.open_slots({("task", 1): row}, TASK) == []
 
 
 @pytest.mark.parametrize(
@@ -761,7 +758,7 @@ def test_resume_flags_retry_interruption_even_after_rejection_holds_are_removed(
         "review": None,
     }
     monkeypatch.setattr(experiment, "active", lambda folder: {("task", 1): row})
-    assert len(experiment.open_slots(tmp_path, TASK)) == 1
+    assert len(experiment.open_slots(experiment.active(tmp_path), TASK)) == 1
     experiment.check_result(row)  # Flagged for review; the job continues.
     assert "API retry timeout" in capsys.readouterr().out
 
@@ -770,30 +767,40 @@ def test_resume_replaces_reviewed_failures_then_runs_open_slots_together(
     tmp_path, monkeypatch
 ):
     item = {"name": "task", "challenge": "task", "attempts": 3}
+    later = {"name": "later", "challenge": "later", "attempts": 1}
     failed = {
         "attempt": "failed",
         "exception_type": None,
         "stop_reason": "elapsed_seconds",
         "review": {"disposition": "external_failure"},
     }
-    rows = {("task", 1): failed}
+    # The later task's attempt is interrupted, and its review is recorded
+    # only while resume runs the first task.
+    interrupted = failed | {"attempt": "interrupted", "review": None}
+    rows = {("task", 1): failed, ("later", 1): interrupted}
     calls = []
     monkeypatch.setattr(experiment, "no_active_jobs", lambda *args: None)
-    monkeypatch.setattr(experiment, "read_plan", lambda folder: stub_plan([item]))
-    monkeypatch.setattr(experiment, "active", lambda folder: rows)
-    monkeypatch.setattr(experiment, "check_result", lambda row, **_: None)
+    monkeypatch.setattr(
+        experiment, "read_plan", lambda folder: stub_plan([item, later])
+    )
+    monkeypatch.setattr(experiment, "active", lambda folder: dict(rows))
     monkeypatch.setattr(experiment, "write_summary", lambda folder: None)
 
     async def replace(folder, name, slot):
-        calls.append(("replace", slot))
+        calls.append(("replace", name, slot))
 
-    async def execute(folder, plan, items, *, slots=None, on_trial_result=None):
-        calls.append(("run", slots))
+    async def execute(folder, plan, items, *, slots=None):
+        calls.append(("run", items[0]["name"], slots))
+        rows[("later", 1)] = failed | {"attempt": "interrupted"}
 
     monkeypatch.setattr(experiment, "replace_attempt", replace)
     monkeypatch.setattr(experiment, "execute_job", execute)
     asyncio.run(experiment.resume_experiment(tmp_path))
-    assert calls == [("replace", 1), ("run", [2, 3])]
+    assert calls == [
+        ("replace", "task", 1),
+        ("run", "task", [2, 3]),
+        ("replace", "later", 1),
+    ]
 
 
 def test_resume_command_continues_the_experiment(harness, tmp_path, monkeypatch):

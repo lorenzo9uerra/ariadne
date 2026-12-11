@@ -83,6 +83,10 @@ class Ledger:
         )
         if self.limit is not None and self.limit <= 0:
             raise CostAccountingError("The local spending ceiling must be positive")
+        if self.attempt_limit is not None and self.attempt_limit <= 0:
+            raise CostAccountingError(
+                "The per-attempt spending ceiling must be positive"
+            )
         path.parent.mkdir(parents=True, exist_ok=True)
         with self.connect() as db:
             db.execute(
@@ -283,18 +287,21 @@ def check_key(data: dict) -> None:
             raise SpendingLimit("OpenRouter key allowance exhausted")
 
 
-def check_endpoint(data: dict, config: dict, prices: Prices) -> None:
-    route = config["agent_route"]
+def find_endpoint(data: dict, provider: str, label: str = "OpenRouter") -> dict:
+    """Return the unique pinned endpoint matching provider tag."""
     endpoints = [
-        endpoint
-        for endpoint in data["endpoints"]
-        if endpoint["tag"] == route["provider"]
+        endpoint for endpoint in data["endpoints"] if endpoint["tag"] == provider
     ]
     if len(endpoints) != 1:
-        raise CostAccountingError("The pinned OpenRouter endpoint is unavailable")
-    endpoint = endpoints[0]
+        raise CostAccountingError(f"The pinned {label} endpoint is unavailable")
+    return endpoints[0]
+
+
+def check_endpoint(data: dict, config: dict, prices: Prices) -> None:
+    route = config["agent_route"]
+    endpoint = find_endpoint(data, route["provider"])
     pricing = endpoint["pricing"]
-    discount = amount(pricing.get("discount", 0))
+    discount = amount(pricing.get("discount") or 0)
     if discount > 1:
         raise CostAccountingError("Invalid endpoint discount")
     if (
@@ -305,7 +312,7 @@ def check_endpoint(data: dict, config: dict, prices: Prices) -> None:
         or amount(pricing.get("input_cache_write") or 0) * MICRODOLLARS
         != prices.cache_write
         or discount != amount(route["pricing"].get("discount", 0))
-        or amount(pricing.get("request", 0)) != 0
+        or amount(pricing.get("request") or 0) != 0
         or endpoint["context_length"] != prices.context_tokens
         or endpoint.get("max_prompt_tokens") != prices.max_prompt_tokens
         or "reasoning" not in endpoint["supported_parameters"]

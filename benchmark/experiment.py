@@ -7,7 +7,6 @@ import logging
 import secrets
 import subprocess
 import time
-from collections.abc import Callable
 from datetime import datetime, timezone
 from itertools import takewhile
 from pathlib import Path
@@ -240,7 +239,6 @@ async def execute_job(
     slots: list[int] | None = None,
     replaces=None,
     allow_fix=False,
-    on_trial_result: Callable[..., None] | None = None,
 ) -> None:
     """Run one Harbor job and record each of its trials in the journal.
 
@@ -250,8 +248,8 @@ async def execute_job(
     replacement run on fixed code, which an implementation fault needs.
 
     Harbor's hooks write each trial to the journal when it starts and when it
-    ends. `on_trial_result`, if given, then checks the finished trial, and an
-    exception there stops the job before the next trial starts.
+    ends. `check_result()` then checks the finished trial, and an exception
+    there stops the job before the next trial starts.
     """
     verify_inputs(plan)
     current_implementation = implementation()
@@ -310,7 +308,6 @@ async def execute_job(
     async def ended(event):
         nonlocal trial_error, finished
         try:
-            assert on_trial_result is not None
             record_results(folder, name)
             attempt = attempts[event.trial_id]
             item = by_task[str(Path(event.config.task.path).resolve())]
@@ -324,7 +321,7 @@ async def execute_job(
             # attempt's evidence passes, it is recorded for replacement, and
             # the job stops during an outage.
             row["recorded"] = inference_failure(row, folder)
-            on_trial_result(row, remaining=remaining)
+            check_result(row, remaining=remaining)
             if row["recorded"]:
                 review(
                     folder,
@@ -349,8 +346,7 @@ async def execute_job(
     try:
         job = await create_job(config)
         job.on_trial_started(started)
-        if on_trial_result is not None:
-            job.on_trial_ended(ended)
+        job.on_trial_ended(ended)
         # Harbor runs every attempt in the job, even after an earlier attempt on
         # the same task solved it, as protocol section 10 requires.
         await job.run()
@@ -383,9 +379,9 @@ def active(folder: Path) -> dict:
     return active_attempts(summarize(folder)["attempts"])
 
 
-def open_slots(folder: Path, item: dict) -> list[tuple[int, dict | None]]:
-    """A task's slots without a usable attempt, each with its previous attempt."""
-    rows = active(folder)
+def open_slots(rows: dict, item: dict) -> list[tuple[int, dict | None]]:
+    """A task's slots without a usable attempt, each with its previous attempt,
+    from the current attempts that active() returns."""
     result = []
     for slot in range(1, item["attempts"] + 1):
         row = rows.get((item["name"], slot))
@@ -394,7 +390,7 @@ def open_slots(folder: Path, item: dict) -> list[tuple[int, dict | None]]:
         usable = (
             row is not None
             and (row.get("review") or {}).get("disposition") not in EXCLUDED
-            and not is_interrupted(row, folder)
+            and not is_interrupted(row)
         )
         if not usable:
             result.append((slot, row))
@@ -527,7 +523,9 @@ async def resume_experiment(folder: Path, task=None) -> None:
     for item in plan["jobs"]:
         if task is not None and item["challenge"] != task:
             continue
-        slots = open_slots(folder, item)
+        # Read again for each task: a review recorded while an earlier task
+        # runs can attribute a later task's failure.
+        slots = open_slots(active(folder), item)
         if not slots:
             continue
         no_active_jobs(folder.parent)
@@ -558,7 +556,6 @@ async def resume_experiment(folder: Path, task=None) -> None:
                     read_plan(folder),
                     [item],
                     slots=never_ran,
-                    on_trial_result=check_result,
                 )
             finally:
                 write_summary(folder)
@@ -593,7 +590,7 @@ async def run_experiment(
     show()
     show_attempt_header()
     try:
-        await execute_job(folder, plan, plan["jobs"], on_trial_result=check_result)
+        await execute_job(folder, plan, plan["jobs"])
     finally:
         write_summary(folder)
     return folder
@@ -654,7 +651,6 @@ async def _replace_attempt(folder: Path, planned_job: str, slot: int) -> None:
             slots=[slot],
             replaces=original,
             allow_fix=fix,
-            on_trial_result=check_result,
         )
     finally:
         write_summary(folder)

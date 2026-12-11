@@ -126,21 +126,20 @@ def inference_failure(row: dict, folder: Path | None = None) -> bool:
     return last.get("status") == "transport_error" or last.get("retryable") is True
 
 
-def active_attempts(rows: list[dict]) -> dict[tuple[str, int], dict]:
-    """The current attempt in each (task, slot): the latest one, after replacements."""
-    return {(row["planned_job"], row["slot"]): row for row in rows}
-
-
-def isolation_records(trial_dir: Path) -> tuple[list[dict], bool]:
-    """Read a trial's security-*.json files and whether each passed checks and cleanup."""
-    evidence = [json.loads(p.read_text()) for p in trial_dir.glob("security-*.json")]
-    passed = all(
+def isolation_passed(evidence: list[dict]) -> bool:
+    """Whether every isolation record passed all checks and requested cleanup."""
+    return all(
         bool(e.get("checks"))
         and all(e["checks"].values())
         and bool(e.get("cleanup_requested"))
         for e in evidence
     )
-    return evidence, passed
+
+
+def isolation_records(trial_dir: Path) -> tuple[list[dict], bool]:
+    """Read a trial's security-*.json files and whether each passed checks and cleanup."""
+    evidence = [json.loads(p.read_text()) for p in trial_dir.glob("security-*.json")]
+    return evidence, isolation_passed(evidence)
 
 
 def metrics(item: dict) -> tuple[str, ...]:
@@ -612,6 +611,12 @@ def accounting(rows: list[dict], counted: list[dict]) -> dict:
         "unknown_retained_costs": sum(row["cost_usd"] is None for row in rows),
         "unknown_retained_holds": sum(row["held_usd"] is None for row in rows),
     }
+
+
+def active_attempts(rows: list[dict]) -> dict[tuple[str, int], dict]:
+    """The current attempt in each (task, slot). Rows are in journal order, and
+    a replacement fills its slot, so the latest attempt in a slot is the one."""
+    return {(row["planned_job"], row["slot"]): row for row in rows}
 
 
 def summarize(folder: Path) -> dict:

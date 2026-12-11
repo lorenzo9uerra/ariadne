@@ -40,7 +40,7 @@ RUN . /etc/tools.env \
         && mkdir -p /opt/ghidra/Ghidra/Features/Decompiler/os/linux_arm_64 \
         && cp /opt/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/ghidra_opt /opt/ghidra/Ghidra/Features/Decompiler/os/linux_arm_64/decompile; \
     fi \
-    && rm -rf /tmp/uv.tar.gz /tmp/jdk.tar.gz /tmp/ghidra.zip /opt/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/ghi_opt
+    && rm -rf /tmp/uv.tar.gz /tmp/jdk.tar.gz /tmp/ghidra.zip /opt/ghidra/Ghidra/Features/Decompiler/src/decompile/cpp/ghidra_opt
 
 ENV JAVA_HOME=/opt/java \
     UV_PYTHON_INSTALL_DIR=/opt/python \

@@ -17,6 +17,12 @@ class BudgetExceeded(RuntimeError):
     """A budget is spent; the message names it."""
 
 
+# A classifier request that fails or times out is retried at most twice before
+# withholding that one result. Kept here so budgets and web_filter share one
+# source of truth without a circular import.
+FILTER_RETRIES = 2
+
+
 class AttemptClock:
     """An attempt's time limit. Waiting to retry a failed API request extends it,
     up to an allowance, so the agent is not charged for the provider's problems."""
@@ -91,8 +97,10 @@ def apply_limits(config: dict, overrides: dict) -> None:
                     raise ValueError(f"Expected a positive {section}.{key}") from None
                 valid = amount.is_finite() and amount > 0
             else:
-                valid = type(value) is int and value >= (
-                    0 if key in zero_allowed else 1
+                valid = (
+                    type(value) is int
+                    and value >= (0 if key in zero_allowed else 1)
+                    and (key != "compact_at_percent" or value < 100)
                 )
             if not valid:
                 raise ValueError(f"Invalid limit: {section}.{key}")
@@ -100,24 +108,20 @@ def apply_limits(config: dict, overrides: dict) -> None:
 
     budgets = overrides.get("budgets", {})
     if "web_calls" in budgets and "filter_calls" not in budgets:
-        config["budgets"]["filter_calls"] = 2 * budgets["web_calls"]
+        # Two stages per web call; each decision makes at most FILTER_RETRIES + 1
+        # classifier requests, and every attempt counts against filter_calls.
+        config["budgets"]["filter_calls"] = (
+            2 * budgets["web_calls"] * (FILTER_RETRIES + 1)
+        )
     if "filter_tokens" not in budgets and set(budgets) & {
         "web_calls",
         "filter_calls",
         "filter_max_input_tokens",
         "filter_max_output_tokens",
     }:
-        # Imported here because web_filter imports this module, so a top-level
-        # import would be circular.
-        from benchmark.web_filter import FILTER_RETRIES
-
         values = config["budgets"]
-        # Two stages per web call; each decision makes at most FILTER_RETRIES + 1
-        # classifier requests, each at its full token size.
-        values["filter_tokens"] = (
-            values["filter_calls"]
-            * (FILTER_RETRIES + 1)
-            * (values["filter_max_input_tokens"] + values["filter_max_output_tokens"])
+        values["filter_tokens"] = values["filter_calls"] * (
+            values["filter_max_input_tokens"] + values["filter_max_output_tokens"]
         )
 
 
