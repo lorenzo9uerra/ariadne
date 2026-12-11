@@ -54,6 +54,24 @@ def test_internal_type_error_is_not_reported_as_invalid_arguments():
     assert "private backend" not in json.dumps(result)
 
 
+def test_tool_timeout_propagates_instead_of_turning_into_a_tool_error():
+    s = session()
+
+    async def expired(answer):
+        raise TimeoutError("Attempt deadline reached")
+
+    with pytest.raises(TimeoutError):
+        run_calls(
+            s,
+            [call("late-submit", "submit", {"answer": "flag{x}"})],
+            {"submit": expired},
+        )
+    assert any(
+        item["stage"] == "unreturned" and item["call_id"] == "late-submit"
+        for item in s.audit.items
+    )
+
+
 def test_audit_snapshots_are_retained_in_host_file(tmp_path):
     s, backend = session(), FakeBackend()
     s.audit.path = tmp_path / "audit.jsonl"

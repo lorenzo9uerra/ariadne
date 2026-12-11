@@ -262,7 +262,8 @@ def test_live_classifier_requires_preflight(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "change", ["price", "context", "parameters", "provider", "route"]
+    "change",
+    ["price", "cache_write", "discount", "context", "parameters", "provider", "route"],
 )
 def test_changed_live_classifier_metadata_blocks_route(tmp_path, monkeypatch, change):
     from benchmark.costs import CostAccountingError
@@ -271,6 +272,10 @@ def test_changed_live_classifier_metadata_blocks_route(tmp_path, monkeypatch, ch
     endpoint = data["endpoints"][0]
     if change == "price":
         endpoint["pricing"]["prompt"] = "0.1"
+    elif change == "cache_write":
+        endpoint["pricing"]["input_cache_write"] = "0.000001"
+    elif change == "discount":
+        endpoint["pricing"]["discount"] = "0.5"
     elif change == "context":
         endpoint["context_length"] = 1
     elif change == "parameters":
@@ -286,6 +291,19 @@ def test_changed_live_classifier_metadata_blocks_route(tmp_path, monkeypatch, ch
     with pytest.raises(CostAccountingError):
         asyncio.run(classifier.check_route(1))
     assert classifier.billing_provider is None
+
+
+def test_classifier_route_accepts_null_optional_pricing_fields(tmp_path, monkeypatch):
+    data = endpoint_data()
+    data["endpoints"][0]["pricing"].update(
+        input_cache_read=None, input_cache_write=None, discount=None, request=None
+    )
+    monkeypatch.setattr(classifiers, "read_json", lambda *args: data)
+    classifier = web_filter.filter_classifier(
+        load_draft(), Ledger(tmp_path / "ledger", 10), "test-key", "run"
+    )
+    asyncio.run(classifier.check_route(1))
+    assert classifier.billing_provider == FILTER_PROVIDER
 
 
 @pytest.mark.parametrize("change", ["cost", "provider", "byok", "usage", "oversized"])
@@ -405,18 +423,21 @@ def test_a_failed_classifier_request_is_retried_within_the_filter_budget(tmp_pat
     assert request["attempts"][0]["error_type"] == "FilterFailed"
 
 
+@pytest.mark.parametrize("status", [401, 503])
 def test_live_provider_failure_is_retried_then_withheld_and_the_attempt_continues(
-    tmp_path,
+    tmp_path, status
 ):
     result, session, bodies, _, backend = live_fetch(
-        tmp_path, lambda n: httpx.Response(401)
+        tmp_path, lambda n: httpx.Response(status, text="Bearer test-key failure")
     )
     assert result[0]["error"]["message"] == web_filter.UNAVAILABLE
     assert not backend.gets and session.stop_reason is None and not session.failures
+    # Retries happen only once per layer: even a transient 503 sends FILTER_RETRIES + 1.
     assert len(bodies) == web_filter.FILTER_RETRIES + 1
     request = next(i for i in session.audit.items if i["stage"] == "request")
     assert request["verdict"] == "error" and "provider_error" in request["error_detail"]
     assert request.get("withheld") is True
+    assert "test-key" not in json.dumps(session.audit.items)
 
 
 def test_live_oversized_context_is_never_sent(tmp_path):

@@ -24,8 +24,19 @@ WEB_LIMITS = sorted(
 )
 
 
+BUDGET_OVERRIDES = st.fixed_dictionaries(
+    {},
+    optional={
+        key: st.integers(1, 99)
+        if key == "compact_at_percent"
+        else st.integers(1, 10**6)
+        for key in sorted(CONFIG["budgets"])
+    },
+)
+
+
 @given(
-    st.dictionaries(st.sampled_from(sorted(CONFIG["budgets"])), st.integers(1, 10**6)),
+    BUDGET_OVERRIDES,
     st.dictionaries(st.sampled_from(WEB_LIMITS), st.integers(1, 10**6)),
     st.sampled_from([None, *sorted(CONFIG["agents"])]),
 )
@@ -54,6 +65,7 @@ def test_limit_overrides_change_only_the_execution_limits(budgets, web, model):
         {"budgets": {"agent_turns": 0}},
         {"budgets": {"agent_turns": True}},
         {"budgets": {"agent_turns": 2.5}},
+        {"budgets": {"compact_at_percent": 100}},
         {"budgets": {"tool_cals": 10}},
         {"spending": {"attempt_limit_usd": "NaN"}},
         {"spending": {"limit_usd": "5"}},
@@ -80,13 +92,12 @@ def test_the_classifier_allowance_covers_every_web_call_at_its_worst(
     apply_limits(config, {"budgets": overrides})
     counters = Counters(config["budgets"])
     request = max_input + max_output
-    # Two decisions per web call, each making FILTER_RETRIES + 1 classifier
-    # requests at full size.
+    # Two stages per web call, each making FILTER_RETRIES + 1 classifier
+    # requests at full size, each consuming one filter call and its tokens.
     attempts = web_filter.FILTER_RETRIES + 1
-    for _ in range(2 * web_calls):
-        assert counters.reserve_filter() >= attempts * request
-        for _ in range(attempts):
-            counters.charge_filter(request)
+    for _ in range(2 * web_calls * attempts):
+        assert counters.reserve_filter() >= request
+        counters.charge_filter(request)
     with pytest.raises(BudgetExceeded, match="filter_calls"):
         counters.reserve_filter()
 
