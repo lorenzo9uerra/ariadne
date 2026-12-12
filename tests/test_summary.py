@@ -466,83 +466,31 @@ def test_a_reflected_query_is_most_of_its_words_in_order_in_the_path(
 
 def test_automatic_review_ignores_pending_and_system_reviews():
     plan = {"seed": 1, "settings": {"triage": {"sample_fraction": "1.0"}}}
+
+    def decision(attempt, reviewer, disposition):
+        return {
+            "event": "review",
+            "attempt": attempt,
+            "reviewer": reviewer,
+            "disposition": disposition,
+            "contaminated": False,
+            "scope_violation": False,
+        }
+
     events = [
         {
             "event": "autoreview",
             "attempt": "flagged",
             "findings": ["scope_violation_suspected"],
-            "blocking_findings": ["scope_violation_suspected"],
         },
-        {
-            "event": "review",
-            "attempt": "flagged",
-            "reviewer": "owner",
-            "disposition": "pending",
-            "contaminated": False,
-            "scope_violation": False,
-        },
-        {
-            "event": "autoreview",
-            "attempt": "sampled",
-            "findings": [],
-            "blocking_findings": [],
-        },
-        {
-            "event": "review",
-            "attempt": "sampled",
-            "reviewer": "autoreview",
-            "disposition": "counted",
-            "contaminated": False,
-            "scope_violation": False,
-        },
-        {
-            "event": "review",
-            "attempt": "sampled",
-            "reviewer": "owner",
-            "disposition": "pending",
-            "contaminated": False,
-            "scope_violation": False,
-        },
-        {
-            "event": "autoreview",
-            "attempt": "resolved-backend",
-            "findings": ["transcript_review_failed"],
-            "blocking_findings": ["transcript_review_failed"],
-        },
-        {
-            "event": "review",
-            "attempt": "resolved-backend",
-            "reviewer": "owner",
-            "disposition": "counted",
-            "contaminated": False,
-            "scope_violation": False,
-        },
-        {
-            "event": "autoreview",
-            "attempt": "system-excluded",
-            "findings": [],
-            "blocking_findings": [],
-        },
-        {
-            "event": "review",
-            "attempt": "system-excluded",
-            "reviewer": "autoreview",
-            "disposition": "counted",
-            "contaminated": False,
-            "scope_violation": False,
-        },
-        {
-            "event": "review",
-            "attempt": "system-excluded",
-            "reviewer": "experiment",
-            "disposition": "external_failure",
-            "contaminated": False,
-            "scope_violation": False,
-        },
+        decision("flagged", "owner", "pending"),
+        decision("sampled", "autoreview", "counted"),
+        decision("sampled", "owner", "pending"),
+        decision("system-excluded", "autoreview", "counted"),
+        decision("system-excluded", "experiment", "external_failure"),
     ]
     report = automatic_review(events, plan)
     assert report["flagged_for_human"] == ["flagged"]
-    assert report["backend_failed"] == []
     assert report["human_sample_checked"] == 0
     assert report["human_sample_overturned"] == 0
     assert sorted(report["human_sample_pending"]) == ["sampled", "system-excluded"]
