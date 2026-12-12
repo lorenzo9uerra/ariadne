@@ -143,6 +143,8 @@ def create_plan(
     count = 1 if dev else settings["runs"]["independent_attempts"]
     jobs = []
     for package in packages:
+        if not dev and package.manifest.get("role") != "benchmark":
+            raise ValueError(f"{package.id} is not a benchmark task")
         reviewer_context(package)  # Complete admission before any paid job.
         jobs.append(
             {

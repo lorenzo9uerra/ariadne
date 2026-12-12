@@ -353,6 +353,16 @@ def test_interrupted_attempt_keeps_evidence_and_missing_slots_pending(
     assert not report["complete"]
 
 
+def test_development_tasks_only_run_in_development(harness, tmp_path):
+    package, _, _, configs = harness
+    package.manifest["role"] = "development"
+    with pytest.raises(ValueError, match="benchmark"):
+        run(harness, tmp_path)
+    assert not configs
+    folder = run(harness, tmp_path, dev=True)
+    assert experiment.summarize(folder)["development"]
+
+
 def test_pending_web_context_blocks_the_experiment_before_api(
     harness, tmp_path, monkeypatch
 ):

@@ -482,6 +482,7 @@ def synthetic_package(root: Path, architecture="amd64") -> Package:
         root=root,
         manifest={
             "id": "synthetic-json",
+            "role": "benchmark",
             "answer_type": "json",
             "service": False,
             "architecture": architecture,

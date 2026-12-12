@@ -79,7 +79,7 @@ def next_step(folder: Path, summary: dict, rows: list[dict], planned: int) -> li
         for row in waiting
         if row["raw_solve"] is None
         or row["attempt"] in automatic["flagged_for_human"]
-        or row["review"]
+        or (row["review"] and row["attempt"] not in automatic["backend_failed"])
     ]
     retry = [
         row

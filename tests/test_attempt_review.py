@@ -9,11 +9,12 @@ import pytest
 from hypothesis import example, given
 from hypothesis import strategies as st
 
+from benchmark import __main__ as cli
 from benchmark import experiment
 from benchmark.budgets import load_draft
 from benchmark.summary import human_sample, review_blockers
 from tests.conftest import SUBMIT_STEP
-from tests.test_experiment import count, run
+from tests.test_experiment import count
 
 
 def test_clean_attempts_are_counted_and_sampled(reviewed):
@@ -354,9 +355,7 @@ def test_window_answers_merge_into_one_review():
     assert merge_reviews([flagged], None)["flag_source"] == "unclear"
 
 
-def test_web_content_the_web_audit_rejects_goes_to_a_human(
-    reviewed, harness, tmp_path, monkeypatch
-):
+def test_web_content_the_web_audit_rejects_goes_to_a_human(reviewed, monkeypatch):
     from benchmark import attempt_review
 
     monkeypatch.setattr(attempt_review, "reviewer_context", lambda package: {})
@@ -372,7 +371,7 @@ def test_web_content_the_web_audit_rejects_goes_to_a_human(
         return {"verdict": "forbidden", "reason": "A writeup."}
 
     monkeypatch.setattr(attempt_review, "ask", ask)
-    folder = run(harness, tmp_path / "web")
+    folder, _, review_all = reviewed
     delivered = {
         "id": "d1",
         "stage": "response",
@@ -384,7 +383,8 @@ def test_web_content_the_web_audit_rejects_goes_to_a_human(
         result = folder / row["path"]
         (result.parent / "private").mkdir(exist_ok=True)
         (result.parent / "private/audit.jsonl").write_text(json.dumps(delivered) + "\n")
-    records = asyncio.run(attempt_review.run_autoreview(folder, "key", ledger=None))
+    records = review_all()
+    assert len(records) == 3
     assert all("contamination_suspected" in r["findings"] for r in records)
 
 
@@ -486,6 +486,15 @@ def test_a_saved_review_is_not_reused_after_its_records_change(
         review_all()
 
 
+def test_a_changed_review_prompt_stops_automatic_review(reviewed):
+    folder, _, review_all = reviewed
+    prompt = experiment.ROOT / "benchmark/prompts/transcript_review.txt"
+    prompt.write_text("Changed prompt.")
+    with pytest.raises(ValueError, match="Frozen"):
+        review_all()
+    assert not (folder / "private/autoreview").exists()
+
+
 def test_only_one_automatic_review_runs_at_a_time(reviewed):
     from benchmark.records import exclusive
 
@@ -575,25 +584,40 @@ def test_review_backend_failure_stops_batch_and_retry_preserves_evidence(
     assert experiment.summarize(folder)["automatic_review"]["backend_failed"] == []
 
 
-@pytest.mark.parametrize("finding", ["triage_failed", "labelling_failed"])
-def test_saved_backend_failures_remain_retryable(finding):
+@pytest.mark.parametrize(
+    "finding",
+    [
+        "transcript_review_failed",
+        "web_audit_failed",
+        "triage_failed",
+        "labelling_failed",
+    ],
+)
+def test_reopening_a_failed_review_makes_it_retryable_again(finding, tmp_path):
     from benchmark.attempt_review import unreviewed
     from benchmark.summary import automatic_review
 
-    attempt = {"event": "attempt", "attempt": "trial"}
+    attempt = {"event": "attempt", "attempt": "trial", "planned_job": "task", "slot": 1}
+    plan = {"seed": 1, "settings": {}}
+    decision = {"event": "review", "attempt": "trial", "reviewer": "owner"}
     events = [
         attempt,
         {"event": "result", "attempt": "trial"},
-        {
-            "event": "autoreview",
-            "attempt": "trial",
-            "findings": [finding],
-        },
+        {"event": "autoreview", "attempt": "trial", "findings": [finding]},
     ]
-    report = automatic_review(events, {"seed": 1, "settings": {}})
+    assert unreviewed(events, retry_failed=True) == [attempt]
+    events.append(decision | {"disposition": "counted"})
+    assert automatic_review(events, plan)["backend_failed"] == []
+    assert unreviewed(events, retry_failed=True) == []
+
+    events.append(decision | {"disposition": "pending"})
+    report = automatic_review(events, plan)
     assert report["backend_failed"] == ["trial"]
     assert report["flagged_for_human"] == []
     assert unreviewed(events, retry_failed=True) == [attempt]
+    row = attempt | {"raw_solve": 0, "review": events[-1]}
+    steps = cli.next_step(tmp_path, {"automatic_review": report}, [row], 1)
+    assert steps[0].endswith("--retry-failed")
 
 
 def test_web_audit_cannot_use_another_profile_for_the_filter_model(monkeypatch):
