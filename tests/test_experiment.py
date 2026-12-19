@@ -119,7 +119,7 @@ def test_native_batch_checks_each_result_before_starting_another(
         [package], folder, settings=settings, jobs_dir=tmp_path / "jobs"
     )
     assert not experiment.summarize(folder)["attempts"]
-    assert not (folder / "private/events.jsonl").exists()
+    assert [event["event"] for event in records.read_events(folder)] == ["plan"]
     outcomes.extend([dict.fromkeys(METRICS, 0)] * 3)
     checked = []
 
@@ -181,6 +181,28 @@ def test_experiments_share_native_job_directory_without_overwriting(harness, tmp
     assert len(experiment.summarize(second)["attempts"]) == 3
 
 
+def test_one_launcher_per_docker_host(harness, tmp_path, monkeypatch):
+    package, settings, _, configs = harness
+    folder = run(harness, tmp_path)
+    original = experiment.Job.run
+
+    async def while_running(job):
+        monkeypatch.setenv("DOCKER_CONTEXT", "alias")
+        with pytest.raises(ValueError, match="Another experiment"):
+            await experiment.run_experiment(
+                [package], tmp_path / "other", settings=settings
+            )
+        with pytest.raises(ValueError, match="Another experiment"):
+            await experiment.resume_experiment(folder)
+        with pytest.raises(ValueError, match="Another experiment"):
+            await experiment.replace_attempt(folder, package.id, 1)
+        await original(job)
+
+    monkeypatch.setattr(experiment.Job, "run", while_running)
+    run(harness, tmp_path)
+    assert len(configs) == 2
+
+
 def test_reviewed_fault_replacement_preserves_evidence_and_excludes_only_its_cost(
     harness, tmp_path
 ):
@@ -233,7 +255,7 @@ def test_reviewed_fault_replacement_preserves_evidence_and_excludes_only_its_cos
 
 @pytest.mark.parametrize(
     "change",
-    ["task", "prompt", "review_prompt", "config", "implementation", "shell"],
+    ["task", "prompt", "review_prompt", "config", "implementation", "shell", "plan"],
 )
 def test_drift_blocks_generation_even_for_replacements(harness, tmp_path, change):
     folder = run(harness, tmp_path)
@@ -254,7 +276,14 @@ def test_drift_blocks_generation_even_for_replacements(harness, tmp_path, change
         "implementation": root / "benchmark/agent.py",
         "shell": root / "sandbox/container/capture.sh",
     }
-    paths[change].write_text("Changed input.\n")
+    if change == "plan":
+        plan = records.read_plan(folder)
+        plan["settings"]["budgets"]["elapsed_seconds"] *= 2
+        records.write_json(folder / "private/plan.json", plan)
+        with pytest.raises(ValueError, match="plan changed"):
+            experiment.summarize(folder)
+    else:
+        paths[change].write_text("Changed input.\n")
     with pytest.raises(ValueError, match="changed"):
         asyncio.run(experiment.replace_attempt(folder, "synthetic-json", 1))
     assert len(harness[3]) == 1
@@ -312,15 +341,31 @@ def test_replacement_lock_and_reviewed_fix_hash(harness, tmp_path):
         asyncio.run(experiment.replace_attempt(folder, "synthetic-json", 1))
 
 
-def test_result_tampering_rejected(harness, tmp_path):
-    folder = run(harness, tmp_path)
+@pytest.mark.parametrize(
+    "name",
+    [
+        "result.json",
+        "agent/trajectory.json",
+        "private/audit.jsonl",
+        "security-agent.json",
+    ],
+)
+def test_result_tampering_rejected(reviewed, name):
+    folder, answers, review_all = reviewed
     row = experiment.summarize(folder)["attempts"][0]
-    path = folder / row["path"]
-    path.write_text(path.read_text() + "\n")
+    path = (folder / row["path"]).parent / name
+    original = path.read_bytes()
+    path.write_bytes(b"" if name == "private/audit.jsonl" else original + b"\n")
+    answers.append(AssertionError("Review must stop before calling the model"))
     with pytest.raises(ValueError, match="changed"):
-        experiment.summarize(folder)
+        review_all()
     with pytest.raises(ValueError, match="changed"):
         count(folder, row["attempt"])
+    path.write_bytes(original)
+    count(folder, row["attempt"])
+    path.unlink()
+    with pytest.raises(ValueError, match="changed"):
+        experiment.summarize(folder)
 
 
 def test_interrupted_attempt_keeps_evidence_and_missing_slots_pending(
@@ -632,7 +677,7 @@ def stub_plan(jobs: list[dict]) -> dict:
 
 @pytest.mark.parametrize("partial", [False, True])
 def test_resume_continues_with_pending_billing_without_repeating_trials(
-    tmp_path, monkeypatch, capsys, partial
+    tmp_path, monkeypatch, capsys, partial, fake_docker_host
 ):
     monkeypatch.delenv("DOCKER_HOST", raising=False)
     monkeypatch.setenv("DOCKER_CONTEXT", "synthetic")
@@ -774,8 +819,9 @@ def test_resume_flags_retry_interruption_even_after_rejection_holds_are_removed(
 
 
 def test_resume_replaces_reviewed_failures_then_runs_open_slots_together(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, fake_docker_host
 ):
+    (tmp_path / "private").mkdir()
     item = {"name": "task", "challenge": "task", "attempts": 3}
     later = {"name": "later", "challenge": "later", "attempts": 1}
     failed = {
@@ -803,7 +849,7 @@ def test_resume_replaces_reviewed_failures_then_runs_open_slots_together(
         calls.append(("run", items[0]["name"], slots))
         rows[("later", 1)] = failed | {"attempt": "interrupted"}
 
-    monkeypatch.setattr(experiment, "replace_attempt", replace)
+    monkeypatch.setattr(experiment, "_replace_attempt", replace)
     monkeypatch.setattr(experiment, "execute_job", execute)
     asyncio.run(experiment.resume_experiment(tmp_path))
     assert calls == [

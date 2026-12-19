@@ -7,6 +7,7 @@ import asyncio
 import os
 import shlex
 from pathlib import Path
+from typing import NoReturn
 
 from rich.console import Console
 from rich.padding import Padding
@@ -181,7 +182,7 @@ def show_summary(
     show_fields(None, links)
 
 
-def stop(folder: Path | None, message: str, code: int) -> None:
+def stop(folder: Path | None, message: str, code: int) -> NoReturn:
     """Say why a command stopped; after attempts ran, show where the
     experiment stands and how to continue."""
     errors = Console(stderr=True)
@@ -312,12 +313,12 @@ def main() -> None:
         elif args.command == "replace":
             check_docker_host(planned_packages(folder))
             asyncio.run(replace_attempt(folder, args.job, args.slot))
+        assert folder is not None
+        summary = write_summary(folder)
     except (ValueError, OSError, RuntimeError) as error:
         stop(folder if ran else None, f"Error: {error}", 1)
     except KeyboardInterrupt:
         stop(folder if ran else None, "Stopped (Ctrl-C)", 130)
-    assert folder is not None
-    summary = write_summary(folder)
     if args.command == "review":
         row = next(r for r in summary["attempts"] if r["attempt"] == args.attempt)
         decision = args.disposition.replace("_", " ")

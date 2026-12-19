@@ -146,10 +146,17 @@ SUBMIT_STEP = {
     "tool_calls": [{"function_name": "submit", "arguments": {"answer": "x"}}],
 }
 SUBMITTED = json.dumps({"steps": [SUBMIT_STEP]})
+MODEL_REQUEST = b'{"id": "r/1", "stage": "model_request", "status": "ok"}\n'
 
 
 @pytest.fixture
-def harness(tmp_path, monkeypatch):
+def fake_docker_host(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(experiment, "docker", lambda *args: "test-engine")
+
+
+@pytest.fixture
+def harness(tmp_path, monkeypatch, fake_docker_host):
     root = tmp_path / "harness"
     (root / "benchmark/prompts").mkdir(parents=True)
     (root / "sandbox").mkdir()
@@ -173,6 +180,8 @@ def harness(tmp_path, monkeypatch):
     outcomes, configs = [], []
 
     class FakeJob:
+        prepare_trial = None
+
         def __init__(self, config):
             self.config = config
             self.callback = None
@@ -264,9 +273,9 @@ def harness(tmp_path, monkeypatch):
                 (path.parent / "agent").mkdir()
                 (path.parent / "agent/trajectory.json").write_text(SUBMITTED)
                 (path.parent / "private").mkdir()
-                (path.parent / "private/audit.jsonl").write_text(
-                    '{"id": "r/1", "stage": "model_request", "status": "ok"}\n'
-                )
+                (path.parent / "private/audit.jsonl").write_bytes(MODEL_REQUEST)
+                if FakeJob.prepare_trial:
+                    FakeJob.prepare_trial(path.parent)
                 if self.end_callback is not None:
                     await self.end_callback(
                         SimpleNamespace(
@@ -282,7 +291,7 @@ def harness(tmp_path, monkeypatch):
 
 
 @pytest.fixture
-def reviewed(harness, tmp_path, monkeypatch):
+def make_review(harness, tmp_path, monkeypatch):
     from benchmark import attempt_review
 
     package, settings_dict, _, _ = harness
@@ -306,13 +315,25 @@ def reviewed(harness, tmp_path, monkeypatch):
     monkeypatch.setattr(attempt_review, "verify_route", route)
     monkeypatch.setattr(attempt_review, "ask", ask)
     monkeypatch.setattr(attempt_review, "load_package", lambda root: package)
-    folder = asyncio.run(
-        experiment.run_experiment(
-            [package], tmp_path / "jobs", settings=settings_dict, seed=7
+
+    def run(prepare_trial=None):
+        monkeypatch.setattr(experiment.Job, "prepare_trial", prepare_trial)
+        folder = asyncio.run(
+            experiment.run_experiment(
+                [package], tmp_path / "jobs", settings=settings_dict, seed=7
+            )
         )
-    )
 
-    def review_all():
-        return asyncio.run(attempt_review.run_autoreview(folder, "key", ledger=None))
+        def review_all():
+            return asyncio.run(
+                attempt_review.run_autoreview(folder, "key", ledger=None)
+            )
 
-    return folder, answers, review_all
+        return folder, answers, review_all
+
+    return run
+
+
+@pytest.fixture
+def reviewed(make_review):
+    return make_review()

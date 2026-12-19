@@ -7,6 +7,7 @@ import logging
 import secrets
 import subprocess
 import time
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from itertools import takewhile
 from pathlib import Path
@@ -41,6 +42,7 @@ from benchmark.records import (
     journal,
     read_events,
     read_plan,
+    trial_evidence,
     verify_inputs,
 )
 from benchmark.summary import (
@@ -55,6 +57,7 @@ from benchmark.summary import (
     write_summary,
 )
 from benchmark.tasks import ROOT, Package, load_package, reviewer_context
+from sandbox.docker_host import docker
 
 # Attempts in a row that the inference API may end before the job stops, so an
 # outage does not use up the remaining attempts.
@@ -175,20 +178,17 @@ def create_plan(
     }
     folder.mkdir(parents=True, exist_ok=False)
     (folder / "private").mkdir()
-    with (folder / "private/plan.json").open("x") as output:
+    path = folder / "private/plan.json"
+    with path.open("x") as output:
         json.dump(plan, output, indent=2, allow_nan=False)
         output.write("\n")
+    with journal(folder) as (_, append):
+        append("plan", sha256=digest(path))
     return plan
 
 
 def record_results(folder: Path, job_name: str) -> None:
-    """Journal the hash of each finished trial's result.json in this job.
-
-    The journal already has an "attempt" event for every trial the job started.
-    Each finished trial gets one "result" event with its file's hash, so a later
-    edit to that file is detected. Trials without a result.json yet, such as one
-    cut off by an interruption, are left for a later call. Safe to repeat.
-    """
+    """Record each finished trial's result and evidence hashes once."""
     with journal(folder) as (events, append):
         recorded = {event["attempt"] for event in events if event["event"] == "result"}
         for event in list(events):
@@ -201,7 +201,12 @@ def record_results(folder: Path, job_name: str) -> None:
                     raise ValueError(
                         "Native result identity disagrees with the trial record"
                     )
-                append("result", attempt=event["attempt"], sha256=digest(path))
+                append(
+                    "result",
+                    attempt=event["attempt"],
+                    sha256=digest(path),
+                    evidence=trial_evidence(path.parent),
+                )
 
 
 def _planned_job(
@@ -286,6 +291,7 @@ async def execute_job(
     async def started(event):
         if trial_error is not None:
             raise trial_error
+        read_plan(folder)
         verify_inputs(plan)
         if implementation() != current_implementation:
             raise ValueError("Implementation changed during the job")
@@ -517,6 +523,22 @@ def no_active_jobs(experiments: Path) -> None:
             )
 
 
+@asynccontextmanager
+async def docker_host_lock():
+    """Serialize launches from this account, even across checkouts and context aliases."""
+    try:
+        engine = docker("info", "--format", "{{.ID}}")
+    except subprocess.CalledProcessError as error:
+        raise RuntimeError("Cannot identify the Docker host") from error
+    if not engine or "/" in engine:
+        raise ValueError("Invalid Docker engine ID")
+    locks = Path.home() / ".cache/ariadne"
+    locks.mkdir(parents=True, exist_ok=True)
+    with exclusive(locks / f"{engine}.lock", "experiment on this Docker host"):
+        yield
+
+
+@docker_host_lock()
 async def resume_experiment(folder: Path, task=None) -> None:
     """Recover a stopped experiment: for each task, replace reviewed failures,
     then run the slots that never ran."""
@@ -547,7 +569,8 @@ async def resume_experiment(folder: Path, task=None) -> None:
                 )
             reason = decision["disposition"].replace("_", " ")
             show(f"  Replacing {item['name']} #{slot} ({reason})", style="dim")
-            await replace_attempt(folder, item["name"], slot)
+            with exclusive(folder / "private/replacement.lock", "replacement"):
+                await _replace_attempt(folder, item["name"], slot)
         never_ran = [slot for slot, previous in slots if previous is None]
         if never_ran:
             numbers = " ".join(f"#{slot}" for slot in never_ran)
@@ -573,6 +596,7 @@ def experiment_folder(jobs_dir: Path) -> Path:
     )
 
 
+@docker_host_lock()
 async def run_experiment(
     packages: list[Package],
     jobs_dir: Path,
@@ -598,9 +622,9 @@ async def run_experiment(
     return folder
 
 
+@docker_host_lock()
 async def replace_attempt(folder: Path, planned_job: str, slot: int) -> None:
-    # One lock, across processes, from recording the replacement until it has run.
-    with exclusive(folder, "replacement"):
+    with exclusive(folder / "private/replacement.lock", "replacement"):
         await _replace_attempt(folder, planned_job, slot)
 
 
