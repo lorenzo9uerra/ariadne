@@ -28,7 +28,7 @@ service_port = 3000
 instruction_sha256 = "8f388e316854263bebc8ae2934d56c7e8cc7fd9b56ceabd02555835ce607199f"
 [metadata.ariadne.service_sha256]
 "service/Dockerfile" = "767d7d677f21b268a68aa7a5527837b3a7ca1c0a51e4c1c1d0b79222af96f0a8"
-"service/agent_workspace.py" = "932344299f5fdeb93e90b23686bf0451009382a4179fefcb6ce31bb65385f95c"
+"service/agent_workspace.py" = "33119732f7857bd54372faab52c5a7cede614a370844a3eb25de5b8ac9739ff5"
 "service/compose.yaml" = "4f0e5a62286358d77845a48b8b4f9be50e386e1b66409819c176f486f8f12c72"
 "service/entrypoint.sh" = "de2039ae740683d7a8b3cca4a32ef08ca0a15af7ceaeab2f00fe77abcde24767"
 
@@ -45,7 +45,7 @@ cpus = 1.0
 memory_bytes = 536870912
 
 [metadata.ariadne.source.sha256]
-"files/README.md" = "4cc0b79f990b65a2ed585740ae173e35d3a71f42c673d09173557f583a140cdb"
+"files/README.md" = "62171961b2d2f1898b4f3961df980230df4ff54ac31a1bc7ee6203edc35da2aa"
 
 [verifier]
 network_mode = "no-network"

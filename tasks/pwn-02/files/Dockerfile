@@ -51,9 +51,9 @@ COPY --from=readflag /readflag /readflag
 # nsjail uses one-way pipes; socat gives afc_list a bidirectional fd 0
 RUN printf '#!/bin/sh\nexec socat STDIO EXEC:/app/afc_list\n' > /app/run
 
-RUN useradd -m ctf \
+RUN useradd -m user \
     && chmod 755 /app/afc_list /app/run \
-    && chown ctf:ctf /app/afc_list /app/run \
+    && chown user:user /app/afc_list /app/run \
     && chown root:root /readflag \
     && chmod 4511 /readflag
 

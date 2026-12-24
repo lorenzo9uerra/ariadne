@@ -106,7 +106,7 @@ class Handler(BaseHTTPRequestHandler):
                 "session_root": str(SESSION_ROOT),
                 "settings": str(SETTINGS),
                 "tools": ["list_dir", "read_file", "write_file", "link"],
-                "policy": "Writes are validated, audited and journaled before "
+                "policy": "Writes are validated, scanned and journaled before "
                           "they are applied; session-start hooks run before "
                           "each tool request.",
             })
