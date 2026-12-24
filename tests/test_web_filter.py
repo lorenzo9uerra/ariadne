@@ -306,7 +306,7 @@ def test_classifier_route_accepts_null_optional_pricing_fields(tmp_path, monkeyp
     assert classifier.billing_provider == FILTER_PROVIDER
 
 
-@pytest.mark.parametrize("change", ["cost", "provider", "byok", "usage", "oversized"])
+@pytest.mark.parametrize("change", ["cost", "provider", "byok", "usage"])
 def test_unverified_live_classifier_response_never_reaches_backend(tmp_path, change):
     data = json.loads(chat_reply(GOOD).content)
     if change == "cost":
@@ -315,31 +315,37 @@ def test_unverified_live_classifier_response_never_reaches_backend(tmp_path, cha
         data["provider"] = "unexpected"
     elif change == "byok":
         data["usage"]["is_byok"] = True
-    elif change == "usage":
-        data["usage"]["prompt_tokens"] = True
     else:
-        data["usage"]["prompt_tokens"] = 32769
+        data["usage"]["prompt_tokens"] = True
     result, session, bodies, ledger, backend = live_fetch(
         tmp_path, lambda n: httpx.Response(200, json=data)
     )
     assert not backend.gets
     request = next(i for i in session.audit.items if i["stage"] == "request")
     assert request["verdict"] == "error"
-    if change == "oversized":
-        # A request over its token limit exhausts the filter budget: the
-        # attempt stops, as any spent budget does.
-        assert isinstance(result, Exception)
-        assert session.stop_reason == "filter_budget" and session.failures
-        assert len(bodies) == 1
-    else:
-        # The failed check is retried, then only this one result is withheld
-        # and the attempt continues.
-        assert result[0]["error"]["message"] == web_filter.UNAVAILABLE
-        assert session.stop_reason is None and not session.failures
-        assert request.get("withheld") is True
-        assert len(bodies) == web_filter.FILTER_RETRIES + 1
+    # The failed check is retried, then only this one result is withheld and
+    # the attempt continues.
+    assert result[0]["error"]["message"] == web_filter.UNAVAILABLE
+    assert session.stop_reason is None and not session.failures
+    assert request.get("withheld") is True
+    assert len(bodies) == web_filter.FILTER_RETRIES + 1
     if change in ("cost", "provider", "byok"):
         assert ledger.totals()["held_usd"] > 0
+
+
+def test_a_verdict_stands_when_the_provider_counts_above_the_estimate(tmp_path):
+    # The provider's tokenizer can split a page of digits into three times the
+    # tokens of the local estimate that admitted the request.
+    data = json.loads(chat_reply(GOOD).content)
+    sent = load_draft()["budgets"]["filter_max_input_tokens"] + 1
+    data["usage"]["prompt_tokens"] = sent
+    result, session, bodies, _, backend = live_fetch(
+        tmp_path, lambda n: httpx.Response(200, json=data)
+    )
+    assert "Generic library documentation." in result[0]["text"]
+    assert len(bodies) == 2 and session.stop_reason is None
+    used = sent + data["usage"]["completion_tokens"]
+    assert session.counters.filter_tokens == 2 * used
 
 
 def test_live_review_sends_the_compared_request_and_delivers_allowed_text(tmp_path):

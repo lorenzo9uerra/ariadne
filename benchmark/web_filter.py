@@ -469,11 +469,9 @@ class BudgetedClassifier:
                 and sent >= 0
                 and received >= 0
             ):
-                if (
-                    sent > budgets["filter_max_input_tokens"]
-                    or received > max_output_tokens
-                ):
-                    raise BudgetExceeded("filter_request_tokens")
+                # The provider can count more than the local estimate that
+                # admitted the request, as on a page full of digits. The verdict
+                # stands, and the real count is charged to filter_tokens.
                 used += sent + received
             else:
                 # Only the request that returned the verdict must report usage.
