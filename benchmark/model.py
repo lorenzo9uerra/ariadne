@@ -356,9 +356,16 @@ class OpenRouterModel:
                     )
                     return reply
                 except (httpx.TransportError, TimeoutError) as error:
+                    expired = clock.remaining() <= 0
                     entry.update(
-                        status="transport_error", error_type=type(error).__name__
+                        status="failed" if expired else "transport_error",
+                        error_type=type(error).__name__,
                     )
+                    if expired:
+                        # The model was still working when the attempt's time ran
+                        # out. That is the agent's own ending, so it gets no
+                        # retry wait, which review reads as the provider's.
+                        raise TimeoutError("Attempt deadline reached") from error
                 except RetryableAPIError:
                     pass
                 except ModelAPIError:
@@ -438,8 +445,14 @@ class OpenRouterModel:
             raise (RetryableAPIError if entry["retryable"] else ModelAPIError)(
                 "Model API request failed"
             )
-        data = response.json()
-        error = response_error(data)
+        try:
+            data = response.json()
+            error = response_error(data)
+        except ValueError:
+            # An empty or cut-off body is the provider's failure too. Its
+            # headers may still name the generation, which settles its bill.
+            data, error = {}, {"code": 502, "message": "Unreadable response body"}
+            entry.update(error_details(response, self.api_key))
         if error is not None:
             entry.update(
                 status="body_error", api_error=api_error({"error": error}, self.api_key)
@@ -482,7 +495,9 @@ class OpenRouterModel:
         The wait stops the attempt's clock while its allowance lasts.
         """
         timings = self.config["requests"]
-        prefix = "rate_limit_retry" if entry.get("http_status") == 429 else "retry"
+        # A rate limit can arrive as the status or inside a successful response.
+        code = entry.get("http_status") or entry.get("api_error", {}).get("code")
+        prefix = "rate_limit_retry" if str(code) == "429" else "retry"
         delay = min(
             timings[f"{prefix}_initial_seconds"] * 2**attempt,
             timings[f"{prefix}_max_seconds"],
