@@ -954,27 +954,13 @@ def test_the_outage_streak_continues_across_jobs():
     assert experiment.inference_streak(events) == 0
 
 
-def test_verify_inputs_uses_relative_keys_and_accepts_legacy_absolute_plans(
-    harness, tmp_path
-):
+def test_frozen_inputs_are_portable_and_any_change_is_refused(harness, tmp_path):
     folder = run(harness, tmp_path)
     plan = records.read_plan(folder)
     assert "benchmark/draft.toml" in plan["inputs"]["files"]
     assert all(not key.startswith("/") for key in plan["inputs"]["files"])
     assert set(plan["inputs"]["tasks"]) == {job["name"] for job in plan["jobs"]}
     records.verify_inputs(plan)
-    # A legacy v4 plan created at another checkout path still verifies its hashes.
-    legacy = json.loads(json.dumps(plan))
-    legacy["inputs"] = {
-        "files": {
-            f"/old/checkout/{key}": value
-            for key, value in plan["inputs"]["files"].items()
-        },
-        "tasks": {
-            job["task"]: plan["inputs"]["tasks"][job["name"]] for job in plan["jobs"]
-        },
-    }
-    records.verify_inputs(legacy)
-    legacy["inputs"]["files"]["/old/checkout/benchmark/draft.toml"] = "0" * 64
+    plan["inputs"]["files"]["benchmark/draft.toml"] = "0" * 64
     with pytest.raises(ValueError, match="Frozen"):
-        records.verify_inputs(legacy)
+        records.verify_inputs(plan)

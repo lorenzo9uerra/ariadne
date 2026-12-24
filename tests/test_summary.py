@@ -482,6 +482,7 @@ def test_automatic_review_ignores_pending_and_system_reviews():
             "event": "autoreview",
             "attempt": "flagged",
             "findings": ["scope_violation_suspected"],
+            "blocking_findings": ["scope_violation_suspected"],
         },
         decision("flagged", "owner", "pending"),
         decision("sampled", "autoreview", "counted"),

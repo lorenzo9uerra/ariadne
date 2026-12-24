@@ -515,11 +515,6 @@ async def run_autoreview(
 ) -> list[dict]:
     """Review each recorded attempt once; findings that need a decision wait for a human."""
     plan = read_plan(folder)
-    settings = plan["settings"]
-    if "triage" not in settings:
-        raise ValueError(
-            "This experiment predates the current automatic review; review it by hand"
-        )
     # Two runs at once would review, and pay for, the same attempts.
     with exclusive(folder / "private/autoreview.lock", "autoreview"):
         verify_inputs(plan)
@@ -624,10 +619,7 @@ def decide(folder: Path) -> None:
         for attempt, event in latest.items()
         if attempt not in decided and attempt not in replaced
     ]
-    blockers = {
-        e["attempt"]: e.get("blocking_findings", review_blockers(e["findings"]))
-        for e in waiting
-    }
+    blockers = {e["attempt"]: e["blocking_findings"] for e in waiting}
     # A decision left by an interrupted run rests on a report written earlier,
     # so its records must still be the ones that report reviewed.
     for event in waiting:
