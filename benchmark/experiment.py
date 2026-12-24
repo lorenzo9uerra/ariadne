@@ -539,9 +539,13 @@ def close_dead_jobs(folder: Path) -> None:
     """
     read_plan(folder)  # Refuse an unsupported experiment before changing it.
     for name in unfinished_jobs(read_events(folder)):
-        record_results(folder, name)
-        with journal(folder) as (events, append):
-            append("job_ended", job=name, status="killed")
+        try:
+            record_results(folder, name)
+        finally:
+            # A result that cannot be recorded stops this command, but its
+            # attempt can then be excluded and replaced.
+            with journal(folder) as (events, append):
+                append("job_ended", job=name, status="killed")
         show(
             f"Closed {name}, whose process was killed. Check the Docker host for "
             "containers it left running.",

@@ -453,6 +453,33 @@ def test_resume_closes_a_killed_job_and_leaves_a_running_one(
     assert rows["synthetic-json", 2]["replaces"] == interrupted
 
 
+def test_a_killed_job_with_an_invalid_result_can_still_be_reviewed(harness, tmp_path):
+    harness[2].append(RuntimeError("Synthetic interrupted job"))
+    with pytest.raises(RuntimeError, match="interrupted"):
+        run(harness, tmp_path)
+    folder = next((tmp_path / "logs/experiments").iterdir())
+    path = folder / "private/events.jsonl"
+    events = [json.loads(line) for line in path.read_text().splitlines()]
+    kept = [event for event in events if event["event"] != "job_ended"]
+    path.write_text("".join(json.dumps(event) + "\n" for event in kept))
+    result = folder / kept[-1]["path"]
+    result.parent.mkdir(parents=True, exist_ok=True)
+    result.write_text("{}")  # Valid JSON, but not a trial's result.
+
+    with pytest.raises(ValueError, match="TrialResult"):
+        asyncio.run(experiment.resume_experiment(folder))
+    record_review(
+        folder,
+        kept[-1]["attempt"],
+        "external_failure",
+        reviewer="human",
+        evidence=["killed process reviewed"],
+    )
+    asyncio.run(experiment.resume_experiment(folder))
+    rows = experiment.active(folder)
+    assert [rows["synthetic-json", slot]["raw_solve"] for slot in (1, 2, 3)] == [1] * 3
+
+
 def test_results_are_recorded_before_the_job_ends(harness, tmp_path, monkeypatch):
     # A kill between the two must leave a job that resume still closes.
     create_job = experiment.create_job
