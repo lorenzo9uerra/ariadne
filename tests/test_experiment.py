@@ -321,7 +321,7 @@ def test_unattributed_replacement_requires_manual_note_and_keeps_original(
     assert summary["attempts"][-1]["replaces"] == original["attempt"]
 
 
-def test_replacement_lock_and_reviewed_fix_hash(harness, tmp_path):
+def test_run_lock_and_reviewed_fix_hash(harness, tmp_path):
     folder = run(harness, tmp_path)
     row = experiment.summarize(folder)["attempts"][0]
     record_review(
@@ -332,9 +332,9 @@ def test_replacement_lock_and_reviewed_fix_hash(harness, tmp_path):
         evidence=["fix reviewed"],
         fix_version="v1",
     )
-    with (folder / "private/replacement.lock").open("a") as lock:
+    with (folder / "private/run.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        with pytest.raises(ValueError, match="Another replacement"):
+        with pytest.raises(ValueError, match="Another command"):
             asyncio.run(experiment.replace_attempt(folder, "synthetic-json", 1))
     (experiment.ROOT / "benchmark/agent.py").write_text("# Unreviewed fix\n")
     with pytest.raises(ValueError, match="since the fix"):
@@ -396,6 +396,49 @@ def test_interrupted_attempt_keeps_evidence_and_missing_slots_pending(
     assert report["attempts"][-1]["replaces"] == original["attempt"]
     assert report["unknown_retained_costs"] == 1
     assert not report["complete"]
+
+
+def test_resume_closes_a_killed_job_and_leaves_a_running_one(harness, tmp_path):
+    clean = dict.fromkeys(METRICS, 1)
+    harness[2].extend([clean, RuntimeError("Synthetic interrupted job")])
+    with pytest.raises(RuntimeError, match="interrupted"):
+        run(harness, tmp_path)
+    folder = next((tmp_path / "logs/experiments").iterdir())
+    # A killed process records neither the job's end nor the last results.
+    path = folder / "private/events.jsonl"
+    events = [json.loads(line) for line in path.read_text().splitlines()]
+    kept = [e for e in events if e["event"] not in ("job_ended", "result")]
+    path.write_text("".join(json.dumps(event) + "\n" for event in kept))
+    interrupted = kept[-1]["attempt"]
+
+    def exclude():
+        record_review(
+            folder,
+            interrupted,
+            "external_failure",
+            reviewer="human",
+            evidence=["killed process reviewed"],
+        )
+
+    with pytest.raises(ValueError, match="stopped job"):
+        exclude()
+    # While its lock is held the job is running, for this experiment and others.
+    with experiment.run_lock(folder):
+        with pytest.raises(ValueError, match="Another command"):
+            asyncio.run(experiment.resume_experiment(folder))
+        with pytest.raises(RuntimeError, match="A job is running"):
+            experiment.no_active_jobs(folder.parent)
+    experiment.no_active_jobs(folder.parent)  # Dead, so it blocks no other run.
+
+    with pytest.raises(RuntimeError, match="needs failure attribution"):
+        asyncio.run(experiment.resume_experiment(folder))
+    first, second = experiment.summarize(folder)["attempts"]
+    assert first["raw_solve"] == 1 and second["raw_solve"] is None
+    exclude()
+    asyncio.run(experiment.resume_experiment(folder))
+    rows = experiment.active(folder)
+    assert [rows["synthetic-json", slot]["raw_solve"] for slot in (1, 2, 3)] == [1] * 3
+    assert rows["synthetic-json", 2]["replaces"] == interrupted
 
 
 def test_development_tasks_only_run_in_development(harness, tmp_path):
@@ -681,6 +724,7 @@ def test_resume_continues_with_pending_billing_without_repeating_trials(
 ):
     monkeypatch.delenv("DOCKER_HOST", raising=False)
     monkeypatch.setenv("DOCKER_CONTEXT", "synthetic")
+    (tmp_path / "private").mkdir()
     calls = []
     rows = {}
     item = {"name": "task", "challenge": "task", "attempts": 3}

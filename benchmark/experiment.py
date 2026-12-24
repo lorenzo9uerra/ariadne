@@ -506,21 +506,48 @@ def check_result(row: dict | None, remaining: float | None = None) -> None:
     show(attempt_line(row, remaining), wrap=True)
 
 
-def unfinished_jobs(events: list[dict]) -> bool:
-    """Whether the journal has a job that started and never recorded its end."""
+def unfinished_jobs(events: list[dict]) -> list[str]:
+    """The jobs that started and never recorded their end."""
     ended = {event["job"] for event in events if event["event"] == "job_ended"}
-    return any(
-        event["event"] == "job_started" and event["job"] not in ended
+    return [
+        event["job"]
         for event in events
-    )
+        if event["event"] == "job_started" and event["job"] not in ended
+    ]
+
+
+def run_lock(folder: Path):
+    """Held by a command while it runs an experiment's attempts. The system frees
+    it when the process dies, so a job without an end is dead if the lock is free."""
+    return exclusive(folder / "private/run.lock", "command on this experiment")
+
+
+def close_dead_jobs(folder: Path) -> None:
+    """Record the end of each job whose process was killed before it could.
+
+    The caller holds the run lock. The trials that had finished are recorded
+    first, as execute_job() does, and the interrupted one can then be reviewed.
+    """
+    for name in unfinished_jobs(read_events(folder)):
+        record_results(folder, name)
+        with journal(folder) as (_, append):
+            append("job_ended", job=name, status="killed")
+        show(
+            f"Closed {name}, whose process was killed. Check the Docker host for "
+            "containers it left running.",
+            style="yellow",
+        )
 
 
 def no_active_jobs(experiments: Path) -> None:
+    """Refuse to continue while another experiment in this folder is running."""
     for folder in experiments.glob("experiment-*"):
         if folder.is_dir() and unfinished_jobs(read_events(folder)):
-            raise RuntimeError(
-                f"Running or unfinished job recorded in {folder}; inspect it first"
-            )
+            try:
+                with run_lock(folder):
+                    pass
+            except ValueError as error:
+                raise RuntimeError(f"A job is running in {folder}") from error
 
 
 @asynccontextmanager
@@ -542,6 +569,12 @@ async def docker_host_lock():
 async def resume_experiment(folder: Path, task=None) -> None:
     """Recover a stopped experiment: for each task, replace reviewed failures,
     then run the slots that never ran."""
+    with run_lock(folder):
+        close_dead_jobs(folder)
+        await _resume_experiment(folder, task)
+
+
+async def _resume_experiment(folder: Path, task) -> None:
     plan = read_plan(folder)
     started = False
     for item in plan["jobs"]:
@@ -569,8 +602,7 @@ async def resume_experiment(folder: Path, task=None) -> None:
                 )
             reason = decision["disposition"].replace("_", " ")
             show(f"  Replacing {item['name']} #{slot} ({reason})", style="dim")
-            with exclusive(folder / "private/replacement.lock", "replacement"):
-                await _replace_attempt(folder, item["name"], slot)
+            await _replace_attempt(folder, item["name"], slot)
         never_ran = [slot for slot, previous in slots if previous is None]
         if never_ran:
             numbers = " ".join(f"#{slot}" for slot in never_ran)
@@ -616,7 +648,8 @@ async def run_experiment(
     show()
     show_attempt_header()
     try:
-        await execute_job(folder, plan, plan["jobs"])
+        with run_lock(folder):
+            await execute_job(folder, plan, plan["jobs"])
     finally:
         write_summary(folder)
     return folder
@@ -624,7 +657,8 @@ async def run_experiment(
 
 @docker_host_lock()
 async def replace_attempt(folder: Path, planned_job: str, slot: int) -> None:
-    with exclusive(folder / "private/replacement.lock", "replacement"):
+    with run_lock(folder):
+        close_dead_jobs(folder)
         await _replace_attempt(folder, planned_job, slot)
 
 
@@ -634,8 +668,6 @@ async def _replace_attempt(folder: Path, planned_job: str, slot: int) -> None:
     if item is None or type(slot) is not int or not 1 <= slot <= item["attempts"]:
         raise ValueError("Unknown planned job or attempt slot")
     with journal(folder) as (events, append):
-        if unfinished_jobs(events):
-            raise ValueError("Wait for running jobs to finish before replacement")
         attempts = [
             event
             for event in events
