@@ -47,11 +47,9 @@ class AttemptClock:
             self.timeout.reschedule(when + granted)
 
 
-def load_draft(
-    path: Path | None = None, *, model: str | None = None, limits: Path | None = None
-) -> dict:
+def load_draft(*, model: str | None = None, limits: Path | None = None) -> dict:
     """The approved settings; with a model, also its route from [agents.*]."""
-    config = tomllib.loads((path or Path(__file__).with_name("draft.toml")).read_text())
+    config = tomllib.loads(Path(__file__).with_name("draft.toml").read_text())
     if model is not None:
         model = model.removeprefix("openrouter/")
         if model not in config.get("agents", {}):
