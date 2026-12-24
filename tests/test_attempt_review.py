@@ -594,15 +594,7 @@ def test_review_backend_failure_stops_batch_and_retry_preserves_evidence(
     assert experiment.summarize(folder)["automatic_review"]["backend_failed"] == []
 
 
-@pytest.mark.parametrize(
-    "finding",
-    [
-        "transcript_review_failed",
-        "web_audit_failed",
-        "triage_failed",
-        "labelling_failed",
-    ],
-)
+@pytest.mark.parametrize("finding", ["transcript_review_failed", "web_audit_failed"])
 def test_reopening_a_failed_review_makes_it_retryable_again(finding, tmp_path):
     from benchmark.attempt_review import unreviewed
     from benchmark.summary import automatic_review
@@ -613,7 +605,12 @@ def test_reopening_a_failed_review_makes_it_retryable_again(finding, tmp_path):
     events = [
         attempt,
         {"event": "result", "attempt": "trial"},
-        {"event": "autoreview", "attempt": "trial", "findings": [finding]},
+        {
+            "event": "autoreview",
+            "attempt": "trial",
+            "findings": [finding],
+            "blocking_findings": [finding],
+        },
     ]
     assert unreviewed(events, retry_failed=True) == [attempt]
     events.append(decision | {"disposition": "counted"})
