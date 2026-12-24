@@ -437,6 +437,27 @@ def test_an_error_in_a_successful_response_is_retried(
     assert model.ledger.totals()["billed_usd"] == pytest.approx(0.008)
 
 
+def test_a_failed_reply_that_names_two_generations_settles_neither(model_factory):
+    config = load_draft(model=TEST_MODEL)
+    config["budgets"]["model_retries"] = 0
+
+    def reply(request):
+        assert request.method == "POST", "Looked up a bill that may be another's"
+        return httpx.Response(
+            200,
+            headers={"X-Generation-Id": "gen-synthetic-one"},
+            json={
+                "id": "gen-synthetic-two",
+                "error": {"code": 502, "message": "Synthetic failure"},
+            },
+        )
+
+    model = model_factory(reply, config)
+    with pytest.raises(ModelAPIError):
+        generate(model)
+    assert model.ledger.totals()["held_usd"] > 0
+
+
 @pytest.mark.parametrize(
     "defect",
     [
