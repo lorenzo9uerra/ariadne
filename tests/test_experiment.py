@@ -453,6 +453,21 @@ def test_resume_closes_a_killed_job_and_leaves_a_running_one(
     assert rows["synthetic-json", 2]["replaces"] == interrupted
 
 
+def test_results_are_recorded_before_the_job_ends(harness, tmp_path, monkeypatch):
+    # A kill between the two must leave a job that resume still closes.
+    create_job = experiment.create_job
+
+    async def without_end_hook(config):
+        job = await create_job(config)
+        monkeypatch.setattr(job, "on_trial_ended", lambda hook: job)
+        return job
+
+    monkeypatch.setattr(experiment, "create_job", without_end_hook)
+    folder = run(harness, tmp_path)
+    kinds = [event["event"] for event in records.read_events(folder)]
+    assert kinds[-4:] == ["result", "result", "result", "job_ended"]
+
+
 def test_resume_leaves_an_unsupported_experiment_unchanged(harness, tmp_path):
     folder = run(harness, tmp_path)
     path = folder / "private/events.jsonl"

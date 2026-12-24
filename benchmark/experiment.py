@@ -367,6 +367,9 @@ async def execute_job(
         if trial_error is not None:
             raise trial_error
     except BaseException as error:
+        # Results come before the job's end, so a kill in between leaves a job
+        # that `resume` still closes.
+        record_results(folder, name)
         with journal(folder) as (_, append):
             append(
                 "job_ended",
@@ -382,10 +385,9 @@ async def execute_job(
             raise trial_error from error
         raise
     else:
+        record_results(folder, name)
         with journal(folder) as (_, append):
             append("job_ended", job=name, status="finished")
-    finally:
-        record_results(folder, name)
 
 
 def active(folder: Path) -> dict:
