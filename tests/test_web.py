@@ -91,6 +91,7 @@ def test_page_parts_join_back_into_the_page_and_each_fits_the_limits(
     while True:
         part = page_part(text, offset, max_chars, max_tokens)
         if offset == 0 and part == text:  # A page that fits has no note.
+            assert len(text) <= max_chars
             assert len(text) <= 1 or classifier_tokens(text) <= max_tokens
             pieces = [text]
             break

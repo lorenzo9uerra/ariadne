@@ -69,11 +69,7 @@ def apply_limits(config: dict, overrides: dict) -> None:
     """Override execution limits, without changing routes or isolation policy."""
     allowed = {
         "budgets": set(config["budgets"]),
-        "web": {
-            key
-            for key, value in config["web"].items()
-            if type(value) is int and key != "retries"
-        },
+        "web": {key for key, value in config["web"].items() if type(value) is int},
         "spending": {"attempt_limit_usd"},
     }
     zero_allowed = {
@@ -128,7 +124,6 @@ def apply_limits(config: dict, overrides: dict) -> None:
 @dataclass
 class Counters:
     limits: dict
-    proposed: int = 0
     non_submit: int = 0
     web: int = 0
     filter_calls: int = 0
@@ -139,7 +134,6 @@ class Counters:
         """Audit every proposal; only non-submit proposals consume the tool budget."""
         if call_id in self.reservations:
             raise ValueError("Tool-call IDs must be unique within a sample")
-        self.proposed += 1
         self.non_submit += name != "submit"
         is_web = name in ("web_search", "web_fetch")
         self.web += is_web
