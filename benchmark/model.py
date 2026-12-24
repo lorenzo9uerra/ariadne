@@ -356,7 +356,12 @@ class OpenRouterModel:
                     )
                     return reply
                 except (httpx.TransportError, TimeoutError) as error:
-                    expired = clock.remaining() <= 0
+                    # A dropped connection stays the provider's failure, even
+                    # when it arrives as the time runs out.
+                    timed_out = isinstance(
+                        error, (TimeoutError, httpx.TimeoutException)
+                    )
+                    expired = timed_out and clock.remaining() <= 0
                     entry.update(
                         status="failed" if expired else "transport_error",
                         error_type=type(error).__name__,
@@ -449,11 +454,12 @@ class OpenRouterModel:
             data = response.json()
             error = response_error(data)
         except ValueError:
-            # An empty or cut-off body is the provider's failure too. Its
-            # headers may still name the generation, which settles its bill.
+            # An empty or cut-off body is the provider's failure too.
             data, error = {}, {"code": 502, "message": "Unreadable response body"}
-            entry.update(error_details(response, self.api_key))
         if error is not None:
+            # The headers may name the generation, which settles its bill, and
+            # the time to wait.
+            entry.update(error_details(response, self.api_key))
             entry.update(
                 status="body_error", api_error=api_error({"error": error}, self.api_key)
             )
