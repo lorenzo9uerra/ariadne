@@ -2,6 +2,7 @@
 a finished job's evidence. The command line is in benchmark/__main__.py."""
 
 import copy
+import hashlib
 import json
 import logging
 import secrets
@@ -196,13 +197,15 @@ def record_results(folder: Path, job_name: str) -> None:
                 continue
             path = folder / event["path"]
             if event["attempt"] not in recorded and path.is_file():
+                # Read once, so the recorded hash is of the bytes checked here.
+                data = path.read_bytes()
                 try:
-                    json.loads(path.read_bytes())
+                    json.loads(data)
                 except ValueError:
                     # The process died while Harbor wrote this file, so the
                     # attempt stays unfinished and needs a review decision.
                     continue
-                trial = TrialResult.model_validate_json(path.read_text())
+                trial = TrialResult.model_validate_json(data)
                 if str(trial.id) != event["attempt"]:
                     raise ValueError(
                         "Native result identity disagrees with the trial record"
@@ -210,7 +213,7 @@ def record_results(folder: Path, job_name: str) -> None:
                 append(
                     "result",
                     attempt=event["attempt"],
-                    sha256=digest(path),
+                    sha256=hashlib.sha256(data).hexdigest(),
                     evidence=trial_evidence(path.parent),
                 )
 
@@ -535,32 +538,37 @@ def close_dead_jobs(folder: Path) -> None:
 
     The caller holds the run lock. The trials that had finished are recorded and
     their isolation evidence is checked, as execute_job() does, and the
-    interrupted one can then be reviewed.
+    interrupted one can then be reviewed. The end is recorded last, so if this
+    command is interrupted too, the next one repeats the checks.
     """
     read_plan(folder)  # Refuse an unsupported experiment before changing it.
     for name in unfinished_jobs(read_events(folder)):
-        invalid = None
+        # An invalid result or failed evidence stops this command, but the job
+        # still closes, so its attempt can be excluded and replaced. A file that
+        # could not be read raises another error, which leaves the job open.
+        errors = []
         try:
             record_results(folder, name)
         except ValueError as error:
-            # An invalid result stops this command, but the job still closes, so
-            # its attempt can be excluded and replaced. A file that could not be
-            # read raises another error, which leaves the job open to try again.
-            invalid = error
-        with journal(folder) as (events, append):
+            errors.append(error)
+        events = read_events(folder)
+        finished = {event["attempt"] for event in events if event["event"] == "result"}
+        for event in events:
+            if event["event"] == "attempt" and event["job"] == name:
+                if event["attempt"] in finished:
+                    try:
+                        isolation_evidence((folder / event["path"]).parent)
+                    except (ValueError, RuntimeError) as error:
+                        errors.append(error)
+        with journal(folder) as (_, append):
             append("job_ended", job=name, status="killed")
         show(
             f"Closed {name}, whose process was killed. Check the Docker host for "
             "containers it left running.",
             style="yellow",
         )
-        if invalid is not None:
-            raise invalid
-        finished = {event["attempt"] for event in events if event["event"] == "result"}
-        for event in events:
-            if event["event"] == "attempt" and event["job"] == name:
-                if event["attempt"] in finished:
-                    isolation_evidence((folder / event["path"]).parent)
+        if errors:
+            raise errors[0]
 
 
 def no_active_jobs(experiments: Path) -> None:

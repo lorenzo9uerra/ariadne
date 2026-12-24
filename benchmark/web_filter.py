@@ -461,6 +461,9 @@ class BudgetedClassifier:
                 # attempt counts against filter_calls and filter_tokens once.
                 retries=0,
             )
+        if result.status == "oversized":
+            # Nothing was sent, and the same request would be refused again.
+            raise OversizedRequest(result.error)
         used = 0
         for request in result.requests:
             usage = request.get("usage") or {}

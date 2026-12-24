@@ -398,6 +398,15 @@ def test_interrupted_attempt_keeps_evidence_and_missing_slots_pending(
     assert not report["complete"]
 
 
+def forget(folder, *kinds):
+    """Drop these events from the journal, as if the process died before them."""
+    path = folder / "private/events.jsonl"
+    events = [json.loads(line) for line in path.read_text().splitlines()]
+    kept = [event for event in events if event["event"] not in kinds]
+    path.write_text("".join(json.dumps(event) + "\n" for event in kept))
+    return kept
+
+
 @pytest.mark.parametrize("cut_off", [None, b"", b'{"id": "'])
 def test_resume_closes_a_killed_job_and_leaves_a_running_one(
     harness, tmp_path, monkeypatch, cut_off
@@ -412,10 +421,7 @@ def test_resume_closes_a_killed_job_and_leaves_a_running_one(
         run(harness, tmp_path)
     folder = next((tmp_path / "logs/experiments").iterdir())
     # A killed process records neither the job's end nor the last results.
-    path = folder / "private/events.jsonl"
-    events = [json.loads(line) for line in path.read_text().splitlines()]
-    kept = [e for e in events if e["event"] not in ("job_ended", "result")]
-    path.write_text("".join(json.dumps(event) + "\n" for event in kept))
+    kept = forget(folder, "job_ended", "result")
     interrupted = kept[-1]["attempt"]
     if cut_off is not None:  # Killed while Harbor wrote the result.
         result = folder / kept[-1]["path"]
@@ -458,16 +464,20 @@ def test_a_killed_job_with_an_invalid_result_can_still_be_reviewed(harness, tmp_
     with pytest.raises(RuntimeError, match="interrupted"):
         run(harness, tmp_path)
     folder = next((tmp_path / "logs/experiments").iterdir())
-    path = folder / "private/events.jsonl"
-    events = [json.loads(line) for line in path.read_text().splitlines()]
-    kept = [event for event in events if event["event"] != "job_ended"]
-    path.write_text("".join(json.dumps(event) + "\n" for event in kept))
+    kept = forget(folder, "job_ended")
     result = folder / kept[-1]["path"]
     result.parent.mkdir(parents=True, exist_ok=True)
     result.write_text("{}")  # Valid JSON, but not a trial's result.
 
+    def advice():
+        summary = experiment.summarize(folder)
+        return cli.next_step(folder, summary, summary["attempts"], 3)[0]
+
+    # The review is refused until resume closes the job, so resume comes first.
+    assert shlex.split(advice())[5] == "resume"
     with pytest.raises(ValueError, match="TrialResult"):
         asyncio.run(experiment.resume_experiment(folder))
+    assert advice().startswith("review by hand")
     record_review(
         folder,
         kept[-1]["attempt"],
@@ -480,15 +490,16 @@ def test_a_killed_job_with_an_invalid_result_can_still_be_reviewed(harness, tmp_
     assert [rows["synthetic-json", slot]["raw_solve"] for slot in (1, 2, 3)] == [1] * 3
 
 
-def test_an_unreadable_result_is_recorded_by_the_next_resume(
-    harness, tmp_path, monkeypatch
+@pytest.mark.parametrize("unreadable_file", ["result", "isolation evidence"])
+def test_a_read_error_leaves_the_checks_to_the_next_resume(
+    harness, tmp_path, monkeypatch, unreadable_file
 ):
     folder = run(harness, tmp_path)
-    path = folder / "private/events.jsonl"
-    events = [json.loads(line) for line in path.read_text().splitlines()]
-    kept = [e for e in events if e["event"] not in ("job_ended", "result")]
-    path.write_text("".join(json.dumps(event) + "\n" for event in kept))
-    monkeypatch.setattr(experiment, "isolation_evidence", lambda trial: [])
+    forget(folder, "job_ended", "result")
+    checked = []
+    monkeypatch.setattr(
+        experiment, "isolation_evidence", lambda trial: checked.append(trial)
+    )
     read_bytes = Path.read_bytes
 
     def unreadable(file):
@@ -496,8 +507,14 @@ def test_an_unreadable_result_is_recorded_by_the_next_resume(
             raise OSError("Synthetic read error")
         return read_bytes(file)
 
+    def unreadable_evidence(trial):
+        raise OSError("Synthetic read error")
+
     with monkeypatch.context() as patch:
-        patch.setattr(Path, "read_bytes", unreadable)
+        if unreadable_file == "result":
+            patch.setattr(Path, "read_bytes", unreadable)
+        else:
+            patch.setattr(experiment, "isolation_evidence", unreadable_evidence)
         with pytest.raises(OSError, match="Synthetic read error"):
             asyncio.run(experiment.resume_experiment(folder))
     assert experiment.unfinished_jobs(records.read_events(folder))
@@ -505,6 +522,28 @@ def test_an_unreadable_result_is_recorded_by_the_next_resume(
     asyncio.run(experiment.resume_experiment(folder))
     attempts = experiment.summarize(folder)["attempts"]
     assert [row["raw_solve"] for row in attempts] == [1] * 3
+    assert checked == [(folder / row["path"]).parent for row in attempts]
+
+
+def test_a_result_that_changes_while_it_is_recorded_is_detected(
+    harness, tmp_path, monkeypatch
+):
+    folder = run(harness, tmp_path)
+    forget(folder, "job_ended", "result")
+    (job,) = experiment.unfinished_jobs(records.read_events(folder))
+    read_bytes = Path.read_bytes
+
+    def changing(file):
+        data = read_bytes(file)
+        if file.name == "result.json":
+            file.write_bytes(data + b"\n")
+        return data
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "read_bytes", changing)
+        experiment.record_results(folder, job)
+    with pytest.raises(ValueError, match="changed after collection"):
+        experiment.summarize(folder)
 
 
 def test_results_are_recorded_before_the_job_ends(harness, tmp_path, monkeypatch):
