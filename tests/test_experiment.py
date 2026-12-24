@@ -398,7 +398,14 @@ def test_interrupted_attempt_keeps_evidence_and_missing_slots_pending(
     assert not report["complete"]
 
 
-def test_resume_closes_a_killed_job_and_leaves_a_running_one(harness, tmp_path):
+@pytest.mark.parametrize("cut_off", [None, b"", b'{"id": "'])
+def test_resume_closes_a_killed_job_and_leaves_a_running_one(
+    harness, tmp_path, monkeypatch, cut_off
+):
+    checked = []
+    monkeypatch.setattr(
+        experiment, "isolation_evidence", lambda trial: checked.append(trial)
+    )
     clean = dict.fromkeys(METRICS, 1)
     harness[2].extend([clean, RuntimeError("Synthetic interrupted job")])
     with pytest.raises(RuntimeError, match="interrupted"):
@@ -410,6 +417,10 @@ def test_resume_closes_a_killed_job_and_leaves_a_running_one(harness, tmp_path):
     kept = [e for e in events if e["event"] not in ("job_ended", "result")]
     path.write_text("".join(json.dumps(event) + "\n" for event in kept))
     interrupted = kept[-1]["attempt"]
+    if cut_off is not None:  # Killed while Harbor wrote the result.
+        result = folder / kept[-1]["path"]
+        result.parent.mkdir(parents=True, exist_ok=True)
+        result.write_bytes(cut_off)
 
     def exclude():
         record_review(
@@ -434,11 +445,30 @@ def test_resume_closes_a_killed_job_and_leaves_a_running_one(harness, tmp_path):
         asyncio.run(experiment.resume_experiment(folder))
     first, second = experiment.summarize(folder)["attempts"]
     assert first["raw_solve"] == 1 and second["raw_solve"] is None
+    assert checked == [(folder / first["path"]).parent]
     exclude()
     asyncio.run(experiment.resume_experiment(folder))
     rows = experiment.active(folder)
     assert [rows["synthetic-json", slot]["raw_solve"] for slot in (1, 2, 3)] == [1] * 3
     assert rows["synthetic-json", 2]["replaces"] == interrupted
+
+
+def test_resume_leaves_an_unsupported_experiment_unchanged(harness, tmp_path):
+    folder = run(harness, tmp_path)
+    path = folder / "private/events.jsonl"
+    # Earlier versions recorded no plan hash, and their job may still be running.
+    lines = path.read_text().splitlines(keepends=True)
+    path.write_text(
+        "".join(x for x in lines if json.loads(x)["event"] not in ("plan", "job_ended"))
+    )
+    before = path.read_bytes()
+    for command in (
+        experiment.resume_experiment(folder),
+        experiment.replace_attempt(folder, "synthetic-json", 1),
+    ):
+        with pytest.raises(ValueError, match="original checkout"):
+            asyncio.run(command)
+    assert path.read_bytes() == before
 
 
 def test_development_tasks_only_run_in_development(harness, tmp_path):

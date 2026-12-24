@@ -178,7 +178,8 @@ uv run python -m benchmark resume logs/experiments/EXPERIMENT
 
 If the process running an experiment is killed, for example at a cluster's time
 limit, the journal never records the job's end. `resume` closes such a job
-first and records the trials that had finished. The attempt it interrupted then
+first, records the trials that had finished and checks their isolation evidence.
+The attempt it interrupted then
 needs a review decision, like any interruption, before `resume` replaces it. A
 lock that the system frees when a process dies tells a killed job from a running
 one. Containers the killed trial left on the Docker host have to be removed by

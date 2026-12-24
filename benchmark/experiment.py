@@ -196,6 +196,12 @@ def record_results(folder: Path, job_name: str) -> None:
                 continue
             path = folder / event["path"]
             if event["attempt"] not in recorded and path.is_file():
+                try:
+                    json.loads(path.read_bytes())
+                except ValueError:
+                    # The process died while Harbor wrote this file, so the
+                    # attempt stays unfinished and needs a review decision.
+                    continue
                 trial = TrialResult.model_validate_json(path.read_text())
                 if str(trial.id) != event["attempt"]:
                     raise ValueError(
@@ -525,18 +531,25 @@ def run_lock(folder: Path):
 def close_dead_jobs(folder: Path) -> None:
     """Record the end of each job whose process was killed before it could.
 
-    The caller holds the run lock. The trials that had finished are recorded
-    first, as execute_job() does, and the interrupted one can then be reviewed.
+    The caller holds the run lock. The trials that had finished are recorded and
+    their isolation evidence is checked, as execute_job() does, and the
+    interrupted one can then be reviewed.
     """
+    read_plan(folder)  # Refuse an unsupported experiment before changing it.
     for name in unfinished_jobs(read_events(folder)):
         record_results(folder, name)
-        with journal(folder) as (_, append):
+        with journal(folder) as (events, append):
             append("job_ended", job=name, status="killed")
         show(
             f"Closed {name}, whose process was killed. Check the Docker host for "
             "containers it left running.",
             style="yellow",
         )
+        finished = {event["attempt"] for event in events if event["event"] == "result"}
+        for event in events:
+            if event["event"] == "attempt" and event["job"] == name:
+                if event["attempt"] in finished:
+                    isolation_evidence((folder / event["path"]).parent)
 
 
 def no_active_jobs(experiments: Path) -> None:
