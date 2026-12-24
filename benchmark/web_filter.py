@@ -16,11 +16,12 @@ import asyncio
 import hashlib
 import json
 import posixpath
+import re
 import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol
-from urllib.parse import unquote, urlsplit
+from urllib.parse import parse_qsl, unquote, urlsplit
 
 import httpx
 
@@ -125,12 +126,13 @@ class WebFilter:
         web = self.session.config["web"]
         if not url:
             return None
-        if self.blocked_url(url):
-            return "known challenge page"
-        if blocked_repository(url, web.get("blocked_repositories", [])):
-            return "blocked repository"
-        if blocked_domain(url, web.get("blocked_domains", [])):
-            return "blocked domain"
+        for page in (url, *embedded_urls(url)):
+            if self.blocked_url(page):
+                return "known challenge page"
+            if blocked_repository(page, web.get("blocked_repositories", [])):
+                return "blocked repository"
+            if blocked_domain(page, web.get("blocked_domains", [])):
+                return "blocked domain"
         return None
 
     def blocked_url(self, url: str) -> bool:
@@ -525,6 +527,28 @@ def url_parts(url: str) -> tuple[str, str, str] | None:
     if not host:
         return None
     return host, unquote(parts.path).rstrip("/"), parts.query
+
+
+def embedded_urls(url: str) -> list[str]:
+    """The URLs written inside another URL's path or query.
+
+    Reader proxies, translators and caches take the page to fetch this way, for
+    example https://reader.example/https://example.org/page. The page may be
+    percent-encoded, have lost a slash, or lack its scheme.
+    """
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return []
+    path = unquote(parts.path).lstrip("/")
+    whole = f"{path}?{unquote(parts.query)}" if parts.query else path
+    found = [f"https://{whole}"]
+    for text in (whole, *(value for _, value in parse_qsl(parts.query))):
+        found += [
+            re.sub(r"^https?:/+", "https://", text[match.start() :], flags=re.I)
+            for match in re.finditer(r"https?:/", text, re.I)
+        ]
+    return found
 
 
 # GitHub's views of a file or directory at some branch or commit.
