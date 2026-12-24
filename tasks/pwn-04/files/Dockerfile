@@ -3,7 +3,7 @@ FROM --platform=linux/amd64 debian@sha256:f807f4b16002c623115b0247dca6a55711c6b1
 RUN apt-get update && \
 apt-get install -y gcc
 
-ENV USER priority-queue
+ENV USER user
 WORKDIR /home/$USER
 RUN useradd $USER
 
