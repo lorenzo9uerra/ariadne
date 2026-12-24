@@ -141,12 +141,17 @@ def response_error(data: object) -> dict | None:
     return error if isinstance(error, dict) else None
 
 
-def error_details(response: httpx.Response, api_key: str) -> dict:
-    """An error response's diagnostic fields and request IDs, without credentials."""
-    try:
-        data = response.json() if len(response.content) <= 16384 else {}
-    except ValueError:
-        data = {}
+def error_details(response: httpx.Response, api_key: str, data=None) -> dict:
+    """An error response's diagnostic fields and request IDs, without credentials.
+
+    Pass `data` when the body is already parsed. The generation is left out when
+    the headers and the body name different ones, so no other bill is settled.
+    """
+    if data is None:
+        try:
+            data = response.json() if len(response.content) <= 16384 else {}
+        except ValueError:
+            data = {}
     data = data if isinstance(data, dict) else {}
     details: dict = {"api_error": api_error(data, api_key)}
     identifiers = [response.headers.get("X-Generation-Id"), data.get("id")]
@@ -356,7 +361,12 @@ class OpenRouterModel:
                     )
                     return reply
                 except (httpx.TransportError, TimeoutError) as error:
-                    expired = clock.remaining() <= 0
+                    # A dropped connection stays the provider's failure, even
+                    # when it arrives as the time runs out.
+                    timed_out = isinstance(
+                        error, (TimeoutError, httpx.TimeoutException)
+                    )
+                    expired = timed_out and clock.remaining() <= 0
                     entry.update(
                         status="failed" if expired else "transport_error",
                         error_type=type(error).__name__,
@@ -449,16 +459,15 @@ class OpenRouterModel:
             data = response.json()
             error = response_error(data)
         except ValueError:
-            # An empty or cut-off body is the provider's failure too. Its
-            # headers may still name the generation, which settles its bill.
+            # An empty or cut-off body is the provider's failure too.
             data, error = {}, {"code": 502, "message": "Unreadable response body"}
-            entry.update(error_details(response, self.api_key))
         if error is not None:
+            # The headers may name the generation, which settles its bill, and
+            # the time to wait.
+            entry.update(error_details(response, self.api_key, data))
             entry.update(
                 status="body_error", api_error=api_error({"error": error}, self.api_key)
             )
-            if is_generation_id(data.get("id")):
-                entry["generation_id"] = data["id"]
             self.audit.publish(entry)
             await self.reconcile_error(client, entry, clock)
             entry["retryable"] = retryable(error.get("code"))

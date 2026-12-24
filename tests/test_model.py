@@ -255,6 +255,26 @@ def test_running_out_of_time_mid_generation_is_not_a_provider_failure(model_fact
     assert model.ledger.totals()["held_usd"] > 0
 
 
+def test_a_connection_dropped_at_the_deadline_is_a_provider_failure(model_factory):
+    clock = AttemptClock(60, wait_allowance=900)
+
+    def reply(request):
+        clock.deadline = clock.started  # The time runs out as the connection drops.
+        raise httpx.RemoteProtocolError("Synthetic disconnect")
+
+    model = model_factory(reply)
+    model.config["requests"]["retry_initial_seconds"] = 3
+    model.config["requests"]["retry_max_seconds"] = 60
+
+    async def run():
+        await model.check_route()
+        await model.generate([{"role": "user", "content": "x"}], [], clock)
+
+    with pytest.raises(TimeoutError, match="retry backoff"):
+        asyncio.run(run())
+    assert waiting_to_retry(model.audit.items[-1])
+
+
 @pytest.mark.parametrize("model_id", sorted(load_draft()["agents"]))
 def test_reasoning_profile_request_and_billing(model_factory, model_id):
     config = load_draft(model=model_id)
@@ -359,6 +379,7 @@ def test_an_error_in_a_successful_response_is_retried(
     # OpenRouter can also put the error in the completion's choice.
     config = load_draft(model="mistralai/mistral-large-4-0")
     config["budgets"]["model_retries"] = 2
+    billing = agent_billing("0.007")
     calls = 0
 
     async def sleep(delay):
@@ -375,27 +396,26 @@ def test_an_error_in_a_successful_response_is_retried(
                     "data": {
                         "id": "gen-synthetic-body",
                         "model": config["agent_route"]["generation_model"],
-                        "provider_name": None,
-                        "is_byok": agent_billing()["is_byok"],
+                        "provider_name": config["agent_route"]["provider_name"],
+                        "is_byok": billing["is_byok"],
                         "finish_reason": "error",
-                        "total_cost": 0,
-                        "upstream_inference_cost": 0,
+                        "total_cost": billing["fee"],
+                        "upstream_inference_cost": billing["upstream"],
                     }
                 },
             )
         calls += 1
         if calls == 1:
             error = {"code": 504, "message": "The operation was aborted"}
+            headers = {"X-Generation-Id": "gen-synthetic-body"}
             if where.endswith("body"):
                 return httpx.Response(
                     200,
-                    headers={"X-Generation-Id": "gen-synthetic-body"},
+                    headers=headers,
                     content=b"" if where == "empty body" else b'{"choices": [',
                 )
             if where == "response":
-                return httpx.Response(
-                    200, json={"id": "gen-synthetic-body", "error": error}
-                )
+                return httpx.Response(200, headers=headers, json={"error": error})
             data = completion()
             data["id"] = "gen-synthetic-body"
             if where == "choice":
@@ -414,6 +434,28 @@ def test_an_error_in_a_successful_response_is_retried(
     assert first["status"] == "body_error"
     assert first["billing_status"] == "confirmed"
     assert model.ledger.totals()["held_usd"] == 0
+    assert model.ledger.totals()["billed_usd"] == pytest.approx(0.008)
+
+
+def test_a_failed_reply_that_names_two_generations_settles_neither(model_factory):
+    config = load_draft(model=TEST_MODEL)
+    config["budgets"]["model_retries"] = 0
+
+    def reply(request):
+        assert request.method == "POST", "Looked up a bill that may be another's"
+        return httpx.Response(
+            200,
+            headers={"X-Generation-Id": "gen-synthetic-one"},
+            json={
+                "id": "gen-synthetic-two",
+                "error": {"code": 502, "message": "Synthetic failure"},
+            },
+        )
+
+    model = model_factory(reply, config)
+    with pytest.raises(ModelAPIError):
+        generate(model)
+    assert model.ledger.totals()["held_usd"] > 0
 
 
 @pytest.mark.parametrize(
