@@ -1,6 +1,5 @@
 # Initial supported target. Changing it also requires selecting matching packages.
 ubuntu_release: "26.04"
-uv_version: "0.12.22"
 
 # Selected from the VM's stable Docker APT index on 2026-10-02.
 # Keep the complete version strings when updating these pins.

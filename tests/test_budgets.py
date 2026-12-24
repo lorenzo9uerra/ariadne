@@ -17,11 +17,7 @@ from benchmark.budgets import (
 )
 
 CONFIG = load_draft()
-WEB_LIMITS = sorted(
-    key
-    for key, value in CONFIG["web"].items()
-    if type(value) is int and key != "retries"
-)
+WEB_LIMITS = sorted(key for key, value in CONFIG["web"].items() if type(value) is int)
 
 
 BUDGET_OVERRIDES = st.fixed_dictionaries(

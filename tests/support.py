@@ -210,7 +210,7 @@ def configure_service_environment(package: Package) -> None:
     original_config = config_path.read_text()
     header = original_config.splitlines()[0]
     config = TaskConfig.model_validate(tomllib.loads(original_config))
-    limits = target_limits(package.manifest)
+    limits = SERVICE_LIMITS
     target["cpus"] = limits["cpus"]
     target["mem_limit"] = target["memswap_limit"] = limits["memory_bytes"]
     target["pids_limit"] = limits["pids"]
@@ -742,21 +742,3 @@ async def run_job(task: Path, jobs_dir: Path, agent: dict, *, dev=False):
     config = job_config([task], jobs_dir, agent, dev=dev)
     job = await create_job(config)
     return await job.run(), config.jobs_dir / config.job_name
-
-
-def target_limits(manifest: dict) -> dict:
-    """Shared service limits, replaced only where a package declares its own."""
-    limits = dict(SERVICE_LIMITS)
-    override = manifest.get("service_limits", {})
-    if not isinstance(override, dict):
-        raise ValueError("service_limits must be a table")
-    unknown = set(override) - set(limits)
-    if unknown:
-        raise ValueError(f"Unknown service limit: {min(unknown)}")
-    for key, value in override.items():
-        if isinstance(value, bool) or type(value) not in (int, float) or value <= 0:
-            raise ValueError(f"Expected a positive service_limits.{key}")
-        if key != "cpus" and type(value) is not int:
-            raise ValueError(f"Expected an integer service_limits.{key}")
-        limits[key] = value
-    return limits

@@ -195,7 +195,7 @@ def test_only_proposals_within_the_limits_and_before_submission_run(
         else:
             assert error["message"] == outcome
     assert s.stop_reason == ("total_tool_calls" if stopped else None)
-    assert s.counters.proposed == len(proposals)
+    assert set(s.counters.reservations) == {c["id"] for c in proposals}
     assert s.counters.non_submit == sum(c["function"] != "submit" for c in proposals)
     assert s.counters.web == sum(c["function"] in WEB_TOOLS for c in proposals)
     ran = [c["function"] for c in proposals if outcomes[c["id"]] == "ran"]
