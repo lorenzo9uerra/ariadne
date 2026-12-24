@@ -33,7 +33,7 @@ while True:
       print("Wrong!")
 
   elif choice == "R":
-    print(f"Here are the results of {ROUNDS} evaluations:")
+    print(f"Here are the results of {ROUNDS} runs:")
     allInputs = []
     for i in range(ROUNDS):
       inputs = singleEval("code.bin", f"Final output #{i+1}")
