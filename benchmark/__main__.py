@@ -31,8 +31,9 @@ from benchmark.experiment import (
     replace_attempt,
     resume_experiment,
     run_experiment,
+    unfinished_jobs,
 )
-from benchmark.records import read_plan
+from benchmark.records import read_events, read_plan
 from benchmark.summary import (
     DISPOSITIONS,
     EXCLUDED,
@@ -91,18 +92,31 @@ def next_step(folder: Path, summary: dict, rows: list[dict], planned: int) -> li
         return command("autoreview")
     if retry:
         return command("autoreview", "--retry-failed")
+    context = os.environ.get("DOCKER_CONTEXT")
+    resume = command("resume", *(["--docker-context", context] if context else []))
     if by_hand:
+        events = read_events(folder)
+        open_jobs = unfinished_jobs(events)
+        # An attempt whose process was killed can be reviewed only once resume
+        # has closed its job.
+        unclosed = {
+            event["attempt"]
+            for event in events
+            if event["event"] == "attempt" and event["job"] in open_jobs
+        }
+        ready = [
+            row
+            for row in by_hand
+            if row["raw_solve"] is not None or row["attempt"] not in unclosed
+        ]
+        if not ready:
+            return resume
         return [
             "review by hand (docs/review_checklist.md)",
-            *(f"  {r['planned_job']} #{r['slot']}  {r['attempt']}" for r in by_hand),
+            *(f"  {r['planned_job']} #{r['slot']}  {r['attempt']}" for r in ready),
         ]
     if len(rows) < planned or any(d in EXCLUDED for d in decision):
-        context = os.environ.get("DOCKER_CONTEXT")
-        return (
-            command("resume", "--docker-context", context)
-            if context
-            else command("resume")
-        )
+        return resume
     return []
 
 

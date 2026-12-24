@@ -208,12 +208,17 @@ class Backend:
 
 
 def live_fetch(
-    tmp_path, handler, context=CONTEXT, text="Generic library documentation."
+    tmp_path,
+    handler,
+    context=CONTEXT,
+    text="Generic library documentation.",
+    budgets=None,
 ):
     from benchmark.policy import Session, execute_benchmark_tools
     from tests.support import call, web_tools
 
     config = load_draft()
+    config["budgets"] |= budgets or {}
     ledger = Ledger(tmp_path / "ledger.sqlite3", "10")
     bodies = []
 
@@ -446,14 +451,21 @@ def test_live_provider_failure_is_retried_then_withheld_and_the_attempt_continue
     assert "test-key" not in json.dumps(session.audit.items)
 
 
-def test_live_oversized_context_is_never_sent(tmp_path):
-    context = CONTEXT | {"task_summary": "word " * 5000}
+@pytest.mark.parametrize(
+    "context, budgets",
+    [
+        (CONTEXT | {"task_summary": "word " * 5000}, {}),
+        (CONTEXT, {"filter_max_input_tokens": 50}),
+    ],
+    ids=["context", "whole request"],
+)
+def test_live_oversized_request_is_never_sent_or_retried(tmp_path, context, budgets):
     result, session, bodies, _ledger, backend = live_fetch(
-        tmp_path, lambda n: chat_reply(GOOD), context
+        tmp_path, lambda n: chat_reply(GOOD), context, budgets=budgets
     )
-    # The oversized request is never sent; the failed check is retried, then
-    # only this one result is withheld and the attempt continues.
+    # Only this one result is withheld, and the attempt continues.
     assert not bodies and not backend.gets
+    assert session.counters.filter_calls == 1
     assert result[0]["error"]["message"] == web_filter.UNAVAILABLE
     assert session.stop_reason is None and not session.failures
     request = next(i for i in session.audit.items if i["stage"] == "request")
