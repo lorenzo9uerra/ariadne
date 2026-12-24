@@ -33,6 +33,7 @@ from benchmark.model import (
     pre_inference_rejection,
     retry_after,
 )
+from benchmark.summary import waiting_to_retry
 from tests.support import TEST_MODEL, agent_billing, completion
 
 
@@ -123,6 +124,8 @@ def test_only_explicit_pre_inference_pool_rejection_qualifies(defect):
         (429, None, [30, 60, 120, 120, 120, 120, 120]),
         (429, "150", [150] * 7),
         (503, None, [3, 6, 12, 24, 48, 60, 60]),
+        # A rate limit reported inside a successful response.
+        (200, None, [30, 60, 120, 120, 120, 120, 120]),
     ],
 )
 def test_backoff_and_optional_attempt_cap(
@@ -143,7 +146,9 @@ def test_backoff_and_optional_attempt_cap(
         calls += 1
         if calls <= 7:
             return httpx.Response(
-                status, headers={"Retry-After": header} if header else {}
+                status,
+                headers={"Retry-After": header} if header else {},
+                json={"error": {"code": 429 if status == 200 else status}},
             )
         return httpx.Response(200, json=completion(model="qwen/qwen3.8-flash"))
 
@@ -232,6 +237,22 @@ def test_deadline_stops_before_reserving(model_factory):
     with pytest.raises(TimeoutError):
         asyncio.run(run())
     assert model.ledger.totals()["held_usd"] == 0
+
+
+def test_running_out_of_time_mid_generation_is_not_a_provider_failure(model_factory):
+    # A counted run logged a generation cut off by the time limit as a failed
+    # request waiting to be retried, which replaces the attempt.
+    async def reply(request):
+        await asyncio.Event().wait()  # The model is still working.
+
+    model = model_factory(reply)
+    model.config["requests"]["retry_initial_seconds"] = 3
+    model.config["requests"]["retry_max_seconds"] = 60
+    with pytest.raises(TimeoutError):
+        generate(model, deadline_seconds=0.05, wait_allowance=900)
+    (request,) = model.audit.items
+    assert request["status"] == "failed" and not waiting_to_retry(request)
+    assert model.ledger.totals()["held_usd"] > 0
 
 
 @pytest.mark.parametrize("model_id", sorted(load_draft()["agents"]))
@@ -326,7 +347,10 @@ def test_confirmed_error_charges_release_holds_before_retry(model_factory, monke
     )
 
 
-@pytest.mark.parametrize("where", ["response", "response with a choice", "choice"])
+@pytest.mark.parametrize(
+    "where",
+    ["response", "response with a choice", "choice", "empty body", "cut-off body"],
+)
 def test_an_error_in_a_successful_response_is_retried(
     model_factory, monkeypatch, where
 ):
@@ -362,6 +386,12 @@ def test_an_error_in_a_successful_response_is_retried(
         calls += 1
         if calls == 1:
             error = {"code": 504, "message": "The operation was aborted"}
+            if where.endswith("body"):
+                return httpx.Response(
+                    200,
+                    headers={"X-Generation-Id": "gen-synthetic-body"},
+                    content=b"" if where == "empty body" else b'{"choices": [',
+                )
             if where == "response":
                 return httpx.Response(
                     200, json={"id": "gen-synthetic-body", "error": error}
