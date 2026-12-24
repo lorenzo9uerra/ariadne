@@ -539,18 +539,23 @@ def close_dead_jobs(folder: Path) -> None:
     """
     read_plan(folder)  # Refuse an unsupported experiment before changing it.
     for name in unfinished_jobs(read_events(folder)):
+        invalid = None
         try:
             record_results(folder, name)
-        finally:
-            # A result that cannot be recorded stops this command, but its
-            # attempt can then be excluded and replaced.
-            with journal(folder) as (events, append):
-                append("job_ended", job=name, status="killed")
+        except ValueError as error:
+            # An invalid result stops this command, but the job still closes, so
+            # its attempt can be excluded and replaced. A file that could not be
+            # read raises another error, which leaves the job open to try again.
+            invalid = error
+        with journal(folder) as (events, append):
+            append("job_ended", job=name, status="killed")
         show(
             f"Closed {name}, whose process was killed. Check the Docker host for "
             "containers it left running.",
             style="yellow",
         )
+        if invalid is not None:
+            raise invalid
         finished = {event["attempt"] for event in events if event["event"] == "result"}
         for event in events:
             if event["event"] == "attempt" and event["job"] == name:

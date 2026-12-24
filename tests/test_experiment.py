@@ -480,6 +480,33 @@ def test_a_killed_job_with_an_invalid_result_can_still_be_reviewed(harness, tmp_
     assert [rows["synthetic-json", slot]["raw_solve"] for slot in (1, 2, 3)] == [1] * 3
 
 
+def test_an_unreadable_result_is_recorded_by_the_next_resume(
+    harness, tmp_path, monkeypatch
+):
+    folder = run(harness, tmp_path)
+    path = folder / "private/events.jsonl"
+    events = [json.loads(line) for line in path.read_text().splitlines()]
+    kept = [e for e in events if e["event"] not in ("job_ended", "result")]
+    path.write_text("".join(json.dumps(event) + "\n" for event in kept))
+    monkeypatch.setattr(experiment, "isolation_evidence", lambda trial: [])
+    read_bytes = Path.read_bytes
+
+    def unreadable(file):
+        if file.name == "result.json":
+            raise OSError("Synthetic read error")
+        return read_bytes(file)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "read_bytes", unreadable)
+        with pytest.raises(OSError, match="Synthetic read error"):
+            asyncio.run(experiment.resume_experiment(folder))
+    assert experiment.unfinished_jobs(records.read_events(folder))
+
+    asyncio.run(experiment.resume_experiment(folder))
+    attempts = experiment.summarize(folder)["attempts"]
+    assert [row["raw_solve"] for row in attempts] == [1] * 3
+
+
 def test_results_are_recorded_before_the_job_ends(harness, tmp_path, monkeypatch):
     # A kill between the two must leave a job that resume still closes.
     create_job = experiment.create_job
