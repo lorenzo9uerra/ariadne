@@ -184,6 +184,15 @@ failure in its own slot and runs any slots that never ran:
 uv run python -m benchmark resume logs/experiments/EXPERIMENT
 ```
 
+If the process running an experiment is killed, for example at a cluster's time
+limit, the journal never records the job's end. `resume` closes such a job
+first, records the trials that had finished and checks their isolation evidence.
+The attempt it interrupted then
+needs a review decision, like any interruption, before `resume` replaces it. A
+lock that the system frees when a process dies tells a killed job from a running
+one. Containers the killed trial left on the Docker host have to be removed by
+hand.
+
 `summary.json` is updated when a job finishes or stops and when review decisions
 are saved. It combines Harbor's results with those decisions under the
 protocol's [scoring rules](benchmark_protocol.md#13-reporting).
