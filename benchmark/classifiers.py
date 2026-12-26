@@ -1,9 +1,10 @@
 """Classifiers: models that return a structured verdict, one request each.
 
 The web filter (web_filter.py) uses one to judge web requests and pages during
-an attempt. Automatic review (attempt_review.py) uses two more, with other
-prompts, to triage finished attempts and label their web content. Every
-request goes through OpenRouter and reserves its cost before it is sent. The
+an attempt. Automatic review (attempt_review.py) uses a different one for both
+of its steps: reading the transcript, with its own prompt, and checking the
+delivered web content again, with the web filter's prompt. Every request goes
+through OpenRouter and reserves its cost before it is sent. The
 [classifiers.*] profiles in draft.toml configure them.
 """
 
@@ -173,7 +174,7 @@ class ClassifierResult:
 
 @dataclass
 class Classifier:
-    """One candidate, configured from a [classifiers.<name>] section of draft.toml."""
+    """One classifier, configured from a [classifiers.<name>] section of draft.toml."""
 
     name: str
     settings: dict

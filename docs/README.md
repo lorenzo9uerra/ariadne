@@ -8,4 +8,4 @@
 | [Benchmark protocol](benchmark_protocol.md) | Task rules, web policy, limits and scoring |
 | [Review checklist](review_checklist.md) | How to admit a task and review an experiment |
 | [Classifier selection](classifier_selection.md) | How the web filter's model was chosen |
-| [VM setup](vm_setup.md) | How to run sandboxes on a remote x86-64 VM |
+| [VM guide](vm_setup.md) | How to run sandboxes on a remote x86-64 VM |

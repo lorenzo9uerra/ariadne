@@ -340,10 +340,10 @@ class WebFilter:
     ) -> str:
         """Check retrieved text and return what the agent may see.
 
-        response_url is the final page URL for web_fetch, and urls are every
-        URL the text came from, and full_text is the whole page when the
-        candidate is one part of it. The result is the text itself, the withheld
-        notice, or the unavailable notice if the check failed.
+        response_url is the final page URL for web_fetch, urls are all the URLs
+        the text came from, and full_text is the whole page it was cut from.
+        The result is the text itself, the withheld notice, or the unavailable
+        notice if the check failed.
         """
         session = self.session
         call_id = session.active_id()

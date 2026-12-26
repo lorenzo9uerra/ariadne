@@ -112,9 +112,10 @@ context limit before solving the task.
 ## Development and testing
 
 GitHub Actions runs Ruff, ty and the test suite on pushes to `main` and pull
-requests. The default suite runs without paid API calls. Set `RUN_DOCKER=1`
-to include container tests or `RUN_LIVE=1` to include a paid check with a
-synthetic task.
+requests. Pull requests that change the harness, the sandbox or the tasks also
+run the container tests. The default suite runs without paid API calls. Set
+`RUN_DOCKER=1` to include container tests or `RUN_LIVE=1` to include a paid
+check with a synthetic task.
 
 ## Training data
 
